@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="AzIPTV.UrlInputDialog"
-    Title="IPTV M3U Playlists"
+    Title="Saved IPTV Playlists"
     Width="760" Height="440"
         MinWidth="400" MinHeight="260"
         CanResize="True"
@@ -55,23 +55,30 @@
                 <StackPanel Margin="4,4" Spacing="4">
                     <Grid ColumnDefinitions="170,*,Auto,Auto,Auto,Auto" Margin="4,2,4,6">
                         <TextBlock Grid.Column="0" Text="Playlist" FontSize="11" Foreground="{DynamicResource AppLabelFg}"/>
-                        <TextBlock Grid.Column="1" Text="URL" FontSize="11" Foreground="{DynamicResource AppLabelFg}"/>
+                        <TextBlock Grid.Column="1" Text="Source" FontSize="11" Foreground="{DynamicResource AppLabelFg}"/>
                     </Grid>
                     <StackPanel x:Name="HistoryPanel" Margin="0,0" Spacing="2"/>
                 </StackPanel>
             </ScrollViewer>
         </Border>
 
-        <Grid Grid.Row="3" ColumnDefinitions="*,Auto">
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto">
             <Button x:Name="AddButton"
                     Grid.Column="0"
                     Content="Add IPTV M3U playlist"
                     HorizontalAlignment="Left"
                     Padding="12,6"
-                Margin="0,0,8,0"
+                    Margin="0,0,8,0"
                     Click="OnAddClicked"/>
-            <Button x:Name="CancelButton"
+            <Button x:Name="AddXtreamButton"
                     Grid.Column="1"
+                    Content="Add Xtream Codes playlist"
+                    HorizontalAlignment="Left"
+                    Padding="12,6"
+                    Margin="0,0,8,0"
+                    Click="OnAddXtreamClicked"/>
+            <Button x:Name="CancelButton"
+                    Grid.Column="3"
                     Content="Close"
                     Width="90"
                     Click="OnCancelClicked"/>

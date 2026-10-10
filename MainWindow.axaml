@@ -280,11 +280,13 @@
             <Border Background="#DD101010"
                     CornerRadius="8"
                     Padding="18,12"
+                    MaxWidth="560"
                     PointerPressed="OnStreamInfoClick">
                 <TextBlock x:Name="StreamInfoText"
                            Foreground="White"
                            FontSize="13"
                            FontFamily="Consolas"
+                           TextWrapping="WrapWithOverflow"
                            IsHitTestVisible="False" />
             </Border>
         </Popup>

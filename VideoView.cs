@@ -13,6 +13,8 @@ namespace AzIPTV;
 /// </summary>
 public class VideoView : NativeControlHost
 {
+    private static readonly TimeSpan RecentVideoInteractionWindow = TimeSpan.FromSeconds(2);
+
     private IntPtr _hwnd       = IntPtr.Zero;
     private IntPtr _hookHandle = IntPtr.Zero;
     private IntPtr _parentHwnd = IntPtr.Zero;
@@ -36,6 +38,7 @@ public class VideoView : NativeControlHost
     // DispatcherTimer used to distinguish a single click from the first half of a double-click.
     // Runs on the UI thread — access is always safe there.
     private DispatcherTimer? _clickTimer;
+    private DateTime _lastVideoInteractionUtc = DateTime.MinValue;
 
     public IntPtr Hwnd => _hwnd;
 
@@ -64,6 +67,8 @@ public class VideoView : NativeControlHost
 
     public bool HasNativeFocus => _hwnd != IntPtr.Zero && IsDescendantOfVideoHwnd(NativeMethods.GetFocus());
 
+    public bool WantsVideoHotkeys => HasNativeFocus || HasRecentVideoInteraction();
+
     public void EnsureArrowCursor()
     {
         NativeMethods.SetCursor(NativeMethods.LoadCursor(IntPtr.Zero, NativeMethods.IDC_ARROW));
@@ -71,8 +76,21 @@ public class VideoView : NativeControlHost
 
     public void FocusVideoSurface()
     {
+        MarkVideoInteraction();
         if (_hwnd != IntPtr.Zero)
             NativeMethods.SetFocus(_hwnd);
+    }
+
+    private void MarkVideoInteraction() => _lastVideoInteractionUtc = DateTime.UtcNow;
+
+    private bool HasRecentVideoInteraction()
+        => DateTime.UtcNow - _lastVideoInteractionUtc <= RecentVideoInteractionWindow;
+
+    private void FocusVideoSurfaceDeferred()
+    {
+        MarkVideoInteraction();
+        Dispatcher.UIThread.Post(FocusVideoSurface, DispatcherPriority.Input);
+        Dispatcher.UIThread.Post(FocusVideoSurface, DispatcherPriority.Background);
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
@@ -174,7 +192,7 @@ public class VideoView : NativeControlHost
 
                 if (msg == NativeMethods.WM_LBUTTONDOWN)
                 {
-                    FocusVideoSurface();
+                    FocusVideoSurfaceDeferred();
                     // All DispatcherTimer operations must run on the UI thread.
                     Dispatcher.UIThread.Post(() =>
                     {
@@ -212,6 +230,7 @@ public class VideoView : NativeControlHost
                 }
                 else if (msg == NativeMethods.WM_RBUTTONUP)
                 {
+                    MarkVideoInteraction();
                     int sx = data.pt.x, sy = data.pt.y;
                     Dispatcher.UIThread.Post(() =>
                     {
@@ -221,6 +240,7 @@ public class VideoView : NativeControlHost
                 }
                 else if (msg == NativeMethods.WM_MOUSEWHEEL)
                 {
+                    MarkVideoInteraction();
                     // High word of mouseData is the signed wheel delta.
                     int delta = (int)(short)((data.mouseData >> 16) & 0xFFFF);
                     Dispatcher.UIThread.Post(() =>
@@ -231,6 +251,7 @@ public class VideoView : NativeControlHost
                 }
                 else if (msg == NativeMethods.WM_MBUTTONUP)
                 {
+                    MarkVideoInteraction();
                     Dispatcher.UIThread.Post(() =>
                     {
                         try { VideoMiddleClicked?.Invoke(); }
@@ -267,11 +288,12 @@ public class VideoView : NativeControlHost
             // Only WM_KEYDOWN / WM_SYSKEYDOWN; ignore key-up events.
             if (msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN)
             {
-                // Only fire when a VLC child HWND has focus, NOT when Avalonia's
-                // own window has focus (which would double-fire alongside Avalonia's
-                // own KeyDown event).
+                // GetFocus() is thread-affine and can lag during startup / after the
+                // first click into VLC's child HWNDs. Accept the key when our top-level
+                // window is foreground and the video had focus recently.
+                bool appIsForeground = _rootHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() == _rootHwnd;
                 IntPtr focused = NativeMethods.GetFocus();
-                if (IsDescendantOfVideoHwnd(focused))
+                if (appIsForeground && (IsDescendantOfVideoHwnd(focused) || HasRecentVideoInteraction()))
                 {
                     var data = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                     uint vk = data.vkCode;

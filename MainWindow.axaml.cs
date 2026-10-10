@@ -30,6 +30,10 @@ public partial class MainWindow : Window
     private string _currentUrl = string.Empty;
     private string _currentChannelName = string.Empty;
     private Channel? _currentChannel;
+    private XtreamConnectionInfo? _currentXtreamInfo;
+    private string _currentXtreamPlaylistEntryId = string.Empty;
+    private int _activePlaylistLoadId;
+    private int _nextPlaylistLoadId;
     private string _currentListTitle = Program.AppDisplayName;
     private string _currentPlaylistId = string.Empty;
     private string? _loadingPlaylistTitle;
@@ -108,9 +112,11 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        PlaylistService.MigrateXtreamSecretsToPortableFormat();
+
         // Read last-played URL synchronously before InitializeComponent so
         // HwndCreated can start playback the moment the VLC surface is ready.
-        var (_, _, lastStreamUrl) = PlaylistService.LoadSettings();
+        var (_, _, lastStreamUrl, _) = PlaylistService.LoadSettings();
         _currentUrl = lastStreamUrl ?? string.Empty;
         _currentChannelName = PlaylistService.LoadLastChannelName();
         var lastChannelLogoUrl = PlaylistService.LoadLastChannelLogoUrl();
@@ -342,20 +348,36 @@ public partial class MainWindow : Window
 
     private async Task LoadPlaylistOnStartupAsync()
     {
-        var (playlistUrl, playlistFile, _) = PlaylistService.LoadSettings();
-        var hasSavedHistory = PlaylistService.LoadUrlHistory().Count > 0;
+        var (playlistUrl, playlistFile, _, activeXtreamPlaylistId) = PlaylistService.LoadSettings();
+        var hasSavedHistory = PlaylistService.LoadUrlHistory().Count > 0 || PlaylistService.LoadXtreamHistory().Count > 0;
+
+        if (!string.IsNullOrEmpty(activeXtreamPlaylistId))
+        {
+            var xtreamEntry = PlaylistService.FindXtreamHistoryEntry(activeXtreamPlaylistId);
+            if (xtreamEntry is not null)
+            {
+                var loaded = await LoadXtreamPlaylistAsync(xtreamEntry, playFirst: false, showSidePanel: ShouldShowSidePanelForStartupLoad());
+                if (loaded)
+                    return;
+            }
+            else
+            {
+                PlaylistService.SaveSettings(playlistUrl, playlistFile, activeXtreamPlaylistId: string.Empty);
+            }
+        }
 
         if (!string.IsNullOrEmpty(playlistUrl))
         {
+            ClearCurrentXtreamState();
             _currentPlaylistId = PlaylistService.GetPlaylistId(playlistUrl);
             _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = ResolveUrlListName(playlistUrl);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            SetLoadingState(true, listTitle);
+            var loadId = BeginPlaylistLoad(listTitle);
             try
             {
                 var totalSw = Stopwatch.StartNew();
-                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(listTitle, u));
+                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromUrlAsync(playlistUrl, progress);
                 AfterPlaylistLoaded(
                     result,
@@ -367,19 +389,20 @@ public partial class MainWindow : Window
             }
             catch (InvalidM3uContentException ex) { HandleUnavailablePlaylistContent(ex, listTitle); }
             catch (Exception ex) { AppLogger.Log(BuildPlaylistDownloadErrorMessage(ex, listTitle)); }
-            finally { SetLoadingState(false); }
+            finally { EndPlaylistLoad(); }
         }
         else if (!string.IsNullOrEmpty(playlistFile))
         {
+            ClearCurrentXtreamState();
             _currentPlaylistId = PlaylistService.GetPlaylistId(playlistFile);
             _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = Path.GetFileNameWithoutExtension(playlistFile);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            SetLoadingState(true, listTitle);
+            var loadId = BeginPlaylistLoad(listTitle);
             try
             {
                 var totalSw = Stopwatch.StartNew();
-                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(listTitle, u));
+                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromFileAsync(playlistFile, progress);
                 AfterPlaylistLoaded(
                     result,
@@ -391,22 +414,23 @@ public partial class MainWindow : Window
             }
             catch (InvalidM3uContentException ex) { HandleUnavailablePlaylistContent(ex, listTitle); }
             catch (Exception ex) { AppLogger.LogException("startup playlist file", ex); }
-            finally { SetLoadingState(false); }
+            finally { EndPlaylistLoad(); }
         }
         else if (!hasSavedHistory)
         {
+            ClearCurrentXtreamState();
             var defaultUrl = PlaylistService.FixedPlaylistUrl;
             _currentPlaylistId = PlaylistService.GetPlaylistId(defaultUrl);
             _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = ResolveUrlListName(defaultUrl);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            SetLoadingState(true, listTitle);
+            var loadId = BeginPlaylistLoad(listTitle);
             try
             {
                 var totalSw = Stopwatch.StartNew();
-                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(listTitle, u));
+                var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromUrlAsync(defaultUrl, progress);
-                PlaylistService.SaveSettings(defaultUrl, string.Empty);
+                PlaylistService.SaveSettings(defaultUrl, string.Empty, activeXtreamPlaylistId: string.Empty);
                 AfterPlaylistLoaded(
                     result,
                     playFirst: true,
@@ -417,7 +441,7 @@ public partial class MainWindow : Window
             }
             catch (InvalidM3uContentException ex) { HandleUnavailablePlaylistContent(ex, listTitle); }
             catch (Exception ex) { AppLogger.Log(BuildPlaylistDownloadErrorMessage(ex, listTitle)); }
-            finally { SetLoadingState(false); }
+            finally { EndPlaylistLoad(); }
         }
         else
         {
@@ -564,6 +588,11 @@ public partial class MainWindow : Window
             ? T("Loading playlist...", "Cargando lista...")
             : T($"Loading playlist: {listTitle}...", $"Cargando lista: {listTitle}...");
 
+    private string BuildXtreamAuthenticatingMessage(string? listTitle)
+        => string.IsNullOrWhiteSpace(listTitle)
+            ? T("Authenticating Xtream Codes...", "Autenticando Xtream Codes...")
+            : T($"Authenticating Xtream Codes: {listTitle}...", $"Autenticando Xtream Codes: {listTitle}...");
+
     private string BuildPlaylistDownloadErrorMessage(Exception ex, string? listTitle)
     {
         var target = string.IsNullOrWhiteSpace(listTitle)
@@ -579,10 +608,10 @@ public partial class MainWindow : Window
             return $"Error {(int)statusCode}.";
 
         if (ex is TaskCanceledException)
-            return T("Request timed out.", "La solicitud expiro.");
+            return T("Request timed out.", "La solicitud expiró.");
 
         if (ex is HttpRequestException)
-            return T("Connection failed.", "Fallo de conexion.");
+            return T("Connection failed.", "Fallo de conexión.");
 
         var message = (ex.Message ?? string.Empty)
             .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
@@ -601,7 +630,56 @@ public partial class MainWindow : Window
             ? T("channel", "canal")
             : label;
         return T($"Playback error: {target}: {DescribeDownloadError(ex)}",
-                 $"Error de reproduccion: {target}: {DescribeDownloadError(ex)}");
+                 $"Error de reproducción: {target}: {DescribeDownloadError(ex)}");
+    }
+
+    private string BuildXtreamConnectionErrorMessage(Exception ex, string? listTitle)
+    {
+        var target = string.IsNullOrWhiteSpace(listTitle)
+            ? T("Xtream Codes connection", "conexión Xtream Codes")
+            : T($"Xtream Codes connection {listTitle}", $"conexión Xtream Codes {listTitle}");
+        return T($"Error: Can't establish {target}: {DescribeDownloadError(ex)}",
+                 $"Error: No se pudo establecer la {target}: {DescribeDownloadError(ex)}");
+    }
+
+    private string BuildXtreamAuthFailedMessage(string username)
+        => T($"Incorrect password for user {username} on all hosts.",
+             $"Contraseña incorrecta para el usuario {username} en todos los hosts.");
+
+    private string BuildXtreamConnectedMessage(XtreamConnectionInfo info)
+           => info.IsCached
+              ? T($"Using cached Xtream channels for host \"{info.Protocol}://{info.Host}\" with user \"{info.Username}\".",
+                  $"Usando canales Xtream en caché del host \"{info.Protocol}://{info.Host}\" con usuario \"{info.Username}\".")
+              : T($"Connected to Xtream host \"{info.Protocol}://{info.Host}\" with user \"{info.Username}\".",
+                  $"Conectado a Xtream al host \"{info.Protocol}://{info.Host}\" con usuario \"{info.Username}\".");
+
+    private string BuildXtreamChannelListErrorMessage(XtreamPlaylistLoadException ex)
+    {
+        if (ex.EmptyChannelList)
+        {
+            return T($"Connected to Xtream host \"{ex.Host}\" with user \"{ex.Username}\", but the channel list is empty.",
+                     $"Conectado a Xtream al host \"{ex.Host}\" con usuario \"{ex.Username}\", pero la lista de canales está vacía.");
+        }
+
+        if (ex.InnerException is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
+        {
+            return T($"Connected to Xtream host \"{ex.Host}\" with user \"{ex.Username}\", but the channel list returned Error 404.",
+                     $"Conectado a Xtream al host \"{ex.Host}\" con usuario \"{ex.Username}\", pero la lista de canales devolvió Error 404.");
+        }
+
+        return T($"Connected to Xtream host \"{ex.Host}\" with user \"{ex.Username}\", but the channel list could not be loaded.",
+                 $"Conectado a Xtream al host \"{ex.Host}\" con usuario \"{ex.Username}\", pero no se pudo cargar la lista de canales.");
+    }
+
+    private string BuildXtreamLoadedSummary(XtreamConnectionInfo info, int channelCount, TimeSpan elapsed)
+    {
+        var seconds = Math.Max(0.1, elapsed.TotalSeconds);
+        var expiry = info.ExpiryDate is null ? string.Empty : T($" Expires {info.ExpiryDate.Value.LocalDateTime:yyyy-MM-dd HH:mm}.", $" Caduca {info.ExpiryDate.Value.LocalDateTime:yyyy-MM-dd HH:mm}.");
+           return info.IsCached
+              ? T($"Cached Xtream playlist {info.PlaylistName} loaded ({seconds:F1}s, {channelCount} items).{expiry}",
+                  $"Lista Xtream en caché {info.PlaylistName} cargada ({seconds:F1}s, {channelCount} elementos).{expiry}")
+              : T($"Xtream playlist {info.PlaylistName} loaded ({seconds:F1}s, {channelCount} items).{expiry}",
+                  $"Lista Xtream {info.PlaylistName} cargada ({seconds:F1}s, {channelCount} elementos).{expiry}");
     }
 
     private string BuildLoadingChannelsMessage(string? listTitle, string? progressText = null)
@@ -641,12 +719,32 @@ public partial class MainWindow : Window
 
     private void OnPlaylistLoadProgress(string? listTitle, ParseProgressUpdate update)
     {
+        OnPlaylistLoadProgress(_activePlaylistLoadId, listTitle, update);
+    }
+
+    private void OnPlaylistLoadProgress(int loadId, string? listTitle, ParseProgressUpdate update)
+    {
+        if (loadId == 0 || loadId != _activePlaylistLoadId) return;
         if (update.Fraction <= 0d) return;
 
         var percent = (int)Math.Clamp(Math.Round(update.Fraction * 100.0), 0, 100);
         var progressText = $" ({update.ParsedChannels} - {percent}%)";
 
         SetLoadingState(true, listTitle, progressText);
+    }
+
+    private int BeginPlaylistLoad(string? listTitle)
+    {
+        var loadId = ++_nextPlaylistLoadId;
+        _activePlaylistLoadId = loadId;
+        SetLoadingState(true, listTitle);
+        return loadId;
+    }
+
+    private void EndPlaylistLoad()
+    {
+        _activePlaylistLoadId = 0;
+        SetLoadingState(false);
     }
 
     // ── Playback ──────────────────────────────────────────────────────────────
@@ -764,8 +862,8 @@ public partial class MainWindow : Window
                 }
                 _consecutiveFails++;
 
-                AppLogger.Log(T($"Playback error ({_consecutiveFails}): {label}",
-                                $"Error de reproduccion ({_consecutiveFails}): {label}"));
+                    AppLogger.Log(T($"Playback error ({_consecutiveFails}): {label}",
+                                    $"Error de reproducción ({_consecutiveFails}): {label}"));
 
                 if (_consecutiveFails >= MaxConsecutiveFails)
                 {
@@ -774,12 +872,12 @@ public partial class MainWindow : Window
                     if (_isRecording)
                     {
                         AppLogger.Log(T("Too many failures - retrying (recording active)...",
-                                        "Demasiados fallos - reintentando (grabacion activa)..."));
+                                        "Demasiados fallos - reintentando (grabación activa)..."));
                     }
                     else
                     {
                         AppLogger.Log(T("Too many failures - playback paused.",
-                                        "Demasiados fallos - reproduccion en pausa."));
+                                        "Demasiados fallos - reproducción en pausa."));
                         _mediaPlayer?.Stop();
                         return;
                     }
@@ -837,8 +935,8 @@ public partial class MainWindow : Window
         var yesBtn = new Button { Content = T("Clear", "Borrar"),   HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 4, 0) };
         var noBtn  = new Button { Content = T("Cancel", "Cancelar"), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(4, 0, 0, 0) };
         yesBtn.Click += (_, _) => { confirmed = true; dlg.Close(); };
-        noBtn.Click  += (_, _) => dlg.Close();
-        var btnRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 14, 0, 0) };
+        noBtn.Click += (_, _) => dlg.Close();
+        var btnRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 12, 0, 0) };
         Grid.SetColumn(yesBtn, 0);
         Grid.SetColumn(noBtn,  1);
         btnRow.Children.Add(yesBtn);
@@ -1199,47 +1297,48 @@ public partial class MainWindow : Window
         _seekCommitTimer.Start();
         var absS  = Math.Abs(_seekAccumulatorMs / 1000);
         var label = _seekAccumulatorMs >= 0 ? $"\u23e9 +{absS}s" : $"\u23ea -{absS}s";
-        ShowVolumeOverlay(label);
+        ShowCenteredMessage(label, durationSeconds: 0.8);
     }
 
     private async void OnRecClicked(object? sender, RoutedEventArgs e)
     {
         try
         {
-        if (_isRecording)            { StopRecording();   return; }
-        if (_recScheduleTimer != null) { CancelSchedule(); return; }
+            if (_isRecording) { StopRecording(); return; }
+            if (_recScheduleTimer != null) { CancelSchedule(); return; }
 
-        var dlg = new RecordingScheduleDialog(_uiLang, _recordingFolder);
-        await dlg.ShowDialog(this);
-        if (dlg.Result is null) return;
-        if (!string.IsNullOrEmpty(dlg.RecordingFolder) && dlg.RecordingFolder != _recordingFolder)
-        {
-            _recordingFolder = dlg.RecordingFolder;
-            PlaylistService.SaveRecordingFolder(_recordingFolder);
-        }
+            var dlg = new RecordingScheduleDialog(_uiLang, _recordingFolder);
+            await dlg.ShowDialog(this);
+            if (dlg.Result is null) return;
 
-        _recCloseWhenDone = dlg.Result.CloseWhenDone;
-        var delay = dlg.Result.StartAt - DateTime.Now;
-        if (delay > TimeSpan.FromSeconds(1))
-        {
-            RecButton.Content = $"\u23F3 REC {dlg.Result.StartAt:HH:mm} (R)";
-            ShowActionFeedback(_uiLang == "es"
-                ? $"Grabaci\u00f3n programada a las {dlg.Result.StartAt:HH:mm}"
-                : $"Recording scheduled for {dlg.Result.StartAt:HH:mm}");
-            var scheduledDuration = dlg.Result.Duration;
-            _recScheduleTimer = new DispatcherTimer { Interval = delay };
-            _recScheduleTimer.Tick += async (_, _) =>
+            if (!string.IsNullOrEmpty(dlg.RecordingFolder) && dlg.RecordingFolder != _recordingFolder)
             {
-                _recScheduleTimer?.Stop();
-                _recScheduleTimer = null;
-                await StartRecordingAsync(scheduledDuration);
-            };
-            _recScheduleTimer.Start();
-        }
-        else
-        {
-            await StartRecordingAsync(dlg.Result.Duration);
-        }
+                _recordingFolder = dlg.RecordingFolder;
+                PlaylistService.SaveRecordingFolder(_recordingFolder);
+            }
+
+            _recCloseWhenDone = dlg.Result.CloseWhenDone;
+            var delay = dlg.Result.StartAt - DateTime.Now;
+            if (delay > TimeSpan.FromSeconds(1))
+            {
+                RecButton.Content = $"\u23F3 REC {dlg.Result.StartAt:HH:mm} (R)";
+                ShowActionFeedback(_uiLang == "es"
+                    ? $"Grabaci\u00f3n programada a las {dlg.Result.StartAt:HH:mm}"
+                    : $"Recording scheduled for {dlg.Result.StartAt:HH:mm}");
+                var scheduledDuration = dlg.Result.Duration;
+                _recScheduleTimer = new DispatcherTimer { Interval = delay };
+                _recScheduleTimer.Tick += async (_, _) =>
+                {
+                    _recScheduleTimer?.Stop();
+                    _recScheduleTimer = null;
+                    await StartRecordingAsync(scheduledDuration);
+                };
+                _recScheduleTimer.Start();
+            }
+            else
+            {
+                await StartRecordingAsync(dlg.Result.Duration);
+            }
         }
         catch (Exception ex) { AppLogger.LogException("OnRecClicked", ex); }
     }
@@ -1279,13 +1378,13 @@ public partial class MainWindow : Window
         _recordingPath = Path.Combine(_recordingFolder, filename);
         _isRecording   = true;
         RecButton.Content = T("⏹ STOP REC (R)", "⏹ STOP REC (R)");
-        AppLogger.Log(T($"Recording started: {filename}", $"Grabacion iniciada: {filename}"));
+        AppLogger.Log(T($"Recording started: {filename}", $"Grabación iniciada: {filename}"));
         StartRecIndicator();
 
         if (duration.HasValue)
         {
             AppLogger.Log(T($"Recording duration: {(int)duration.Value.TotalHours}h {duration.Value.Minutes:D2}min",
-                            $"Duracion de grabacion: {(int)duration.Value.TotalHours}h {duration.Value.Minutes:D2}min"));
+                            $"Duración de grabación: {(int)duration.Value.TotalHours}h {duration.Value.Minutes:D2}min"));
             _recDurationTimer = new DispatcherTimer { Interval = duration.Value };
             _recDurationTimer.Tick += (_, _) =>
             {
@@ -1351,8 +1450,8 @@ public partial class MainWindow : Window
             var drive = new System.IO.DriveInfo(root);
             long free = drive.AvailableFreeSpace;
             string label = free >= 1_073_741_824L
-                ? $"{free / 1_073_741_824.0:F1} GB free"
-                : $"{free / 1_048_576.0:F0} MB free";
+                ? $"Free: {free / 1_073_741_824d:0.0} GB"
+                : $"Free: {free / 1_048_576d:0} MB";
             RecDiskText.Text = label;
         }
         catch { RecDiskText.Text = string.Empty; }
@@ -1369,7 +1468,7 @@ public partial class MainWindow : Window
         _isRecording   = false;
         _recordingPath = null;
         RecButton.Content = T("⏺ REC (R)", "⏺ REC (R)");
-        AppLogger.Log(T("Recording stopped.", "Grabacion detenida."));
+        AppLogger.Log(T("Recording stopped.", "Grabación detenida."));
 
         // Restart without the sout chain.
         PlayStream();
@@ -1427,19 +1526,36 @@ public partial class MainWindow : Window
     private async void OnLoadFromUrlClicked(object? sender, RoutedEventArgs e)
     {
         var dialog = new UrlInputDialog();
-        var url = await dialog.ShowDialog<string?>(this);
+        var selection = await dialog.ShowDialog<PlaylistDialogSelection?>(this);
+        if (selection is null) return;
+
+        if (selection.IsXtream)
+        {
+            var entry = selection.XtreamEntry ?? PlaylistService.FindXtreamHistoryEntry(selection.XtreamEntryId!);
+            if (entry is null)
+            {
+                ShowCenteredMessage(T("The selected Xtream playlist no longer exists.", "La lista Xtream seleccionada ya no existe."));
+                return;
+            }
+
+            await LoadXtreamPlaylistAsync(entry, playFirst: true, showSidePanel: true);
+            return;
+        }
+
+        var url = selection.Url;
         if (string.IsNullOrWhiteSpace(url)) return;
 
         var listTitle = ResolveUrlListName(url);
 
         AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-        SetLoadingState(true, listTitle);
+        var loadId = BeginPlaylistLoad(listTitle);
         try
         {
             var totalSw = Stopwatch.StartNew();
-            var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(listTitle, u));
+            var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
             var result = await PlaylistService.LoadFromUrlAsync(url, progress);
-            PlaylistService.SaveSettings(url, string.Empty);
+            ClearCurrentXtreamState();
+            PlaylistService.SaveSettings(url, string.Empty, activeXtreamPlaylistId: string.Empty);
 
             _currentPlaylistId = PlaylistService.GetPlaylistId(url);
             _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
@@ -1450,7 +1566,7 @@ public partial class MainWindow : Window
         }
         catch (InvalidM3uContentException ex) { HandleUnavailablePlaylistContent(ex, listTitle); }
         catch (Exception ex) { AppLogger.Log(BuildPlaylistDownloadErrorMessage(ex, listTitle)); }
-        finally { SetLoadingState(false); }
+        finally { EndPlaylistLoad(); }
     }
 
     private async void OnLoadFromFileClicked(object? sender, RoutedEventArgs e)
@@ -1474,13 +1590,14 @@ public partial class MainWindow : Window
         var listTitle = Path.GetFileNameWithoutExtension(path);
 
         AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-        SetLoadingState(true, listTitle);
+        var loadId = BeginPlaylistLoad(listTitle);
         try
         {
             var totalSw = Stopwatch.StartNew();
-            var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(listTitle, u));
+            var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
             var result = await PlaylistService.LoadFromFileAsync(path, progress);
-            PlaylistService.SaveSettings(string.Empty, path);
+            ClearCurrentXtreamState();
+            PlaylistService.SaveSettings(string.Empty, path, activeXtreamPlaylistId: string.Empty);
             _currentPlaylistId = PlaylistService.GetPlaylistId(path);
             _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
 
@@ -1490,7 +1607,7 @@ public partial class MainWindow : Window
         }
         catch (InvalidM3uContentException ex) { HandleUnavailablePlaylistContent(ex, listTitle); }
         catch (Exception ex) { AppLogger.LogException("LoadFromFile", ex); }
-        finally { SetLoadingState(false); }
+        finally { EndPlaylistLoad(); }
     }
 
     private void AfterPlaylistLoaded(ParseResult result, bool playFirst, string? listTitle = null, bool showSidePanel = true)
@@ -1537,6 +1654,73 @@ public partial class MainWindow : Window
             _currentChannelName = result.Channels[0].Name;
             PlayChannelUrl(result.Channels[0].Url);
         }
+    }
+
+    private async Task<bool> LoadXtreamPlaylistAsync(XtreamPlaylistEntry entry, bool playFirst, bool showSidePanel)
+    {
+        var listTitle = entry.Name;
+        AppLogger.Log(BuildXtreamAuthenticatingMessage(listTitle));
+        var loadId = BeginPlaylistLoad(listTitle);
+        try
+        {
+            var totalSw = Stopwatch.StartNew();
+            var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
+            var loadResult = await XtreamClient.LoadAsync(entry, progress);
+
+            _currentXtreamPlaylistEntryId = entry.Id;
+            _currentXtreamInfo = loadResult.ConnectionInfo;
+            _currentPlaylistId = loadResult.PlaylistId;
+            _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
+            var updatedEntry = PlaylistService.SaveXtreamLastSuccessfulHost(entry.Id, loadResult.ActiveHost);
+            if (updatedEntry is not null)
+                _currentXtreamPlaylistEntryId = updatedEntry.Id;
+
+            PlaylistService.SaveSettings(string.Empty, string.Empty, activeXtreamPlaylistId: entry.Id);
+            var connectedMessage = BuildXtreamConnectedMessage(loadResult.ConnectionInfo);
+            AppLogger.Log(connectedMessage);
+            ShowCenteredMessage(connectedMessage, durationSeconds: 5);
+
+            AfterPlaylistLoaded(loadResult.Result, playFirst, listTitle, showSidePanel);
+            totalSw.Stop();
+            AppLogger.Log(BuildXtreamLoadedSummary(loadResult.ConnectionInfo, loadResult.Result.Channels.Count, totalSw.Elapsed));
+            return true;
+        }
+        catch (XtreamAuthenticationException ex)
+        {
+            var message = BuildXtreamAuthFailedMessage(ex.Username);
+            AppLogger.Log(message);
+            ShowCenteredMessage(message);
+            return false;
+        }
+        catch (XtreamPlaylistLoadException ex)
+        {
+            var message = BuildXtreamChannelListErrorMessage(ex);
+            AppLogger.Log(message);
+            ShowCenteredMessage(message);
+            return false;
+        }
+        catch (InvalidM3uContentException ex)
+        {
+            HandleUnavailablePlaylistContent(ex, listTitle);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            var message = BuildXtreamConnectionErrorMessage(ex, listTitle);
+            AppLogger.Log(message);
+            ShowCenteredMessage(message);
+            return false;
+        }
+        finally
+        {
+            EndPlaylistLoad();
+        }
+    }
+
+    private void ClearCurrentXtreamState()
+    {
+        _currentXtreamInfo = null;
+        _currentXtreamPlaylistEntryId = string.Empty;
     }
 
     /// <summary>Resolves a human-readable name for a playlist URL from history or fixed list.</summary>
@@ -1682,7 +1866,7 @@ public partial class MainWindow : Window
             case 0x46: // VK_F
                 if (!panelOpen) ToggleFullScreen();
                 break;
-            case 0x50: // VK_P
+                case 0x50: // VK_P
                 if (!panelOpen) OnPlayClicked(null, null!);
                 break;
             case 0x55: // VK_U
@@ -1816,7 +2000,7 @@ public partial class MainWindow : Window
         if (SidePanelPopup.IsOpen)
             return false;
 
-        if (VideoHost.HasNativeFocus)
+        if (VideoHost.WantsVideoHotkeys)
             return true;
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
@@ -2103,6 +2287,32 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(_currentUrl))
         {
             sb.AppendLine($"URL     : {_currentUrl}");
+        }
+        if (!string.Equals(_currentChannel?.ContentKind, "live", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(_currentChannel?.ContentKind))
+        {
+            sb.AppendLine($"Type    : {_currentChannel.ContentKind.ToUpperInvariant()}");
+        }
+
+        if (_currentXtreamInfo is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Xtream");
+            sb.AppendLine($"Host    : {_currentXtreamInfo.Host}");
+            sb.AppendLine($"User    : {_currentXtreamInfo.Username}");
+            sb.AppendLine($"Status  : {_currentXtreamInfo.Status}");
+            if (_currentXtreamInfo.IsCached)
+                sb.AppendLine("Source  : Cache");
+            if (_currentXtreamInfo.CreatedAt is not null)
+                sb.AppendLine($"Created : {_currentXtreamInfo.CreatedAt.Value.LocalDateTime:yyyy-MM-dd HH:mm}");
+            if (_currentXtreamInfo.ExpiryDate is not null)
+                sb.AppendLine($"Expires : {_currentXtreamInfo.ExpiryDate.Value.LocalDateTime:yyyy-MM-dd HH:mm}");
+            if (_currentXtreamInfo.ActiveConnections is not null || _currentXtreamInfo.MaxConnections is not null)
+                sb.AppendLine($"Conn    : {_currentXtreamInfo.ActiveConnections?.ToString() ?? "?"}/{_currentXtreamInfo.MaxConnections?.ToString() ?? "?"}");
+            if (_currentXtreamInfo.AllowedOutputFormats.Count > 0)
+                sb.AppendLine($"Formats : {string.Join(", ", _currentXtreamInfo.AllowedOutputFormats)}");
+            if (!string.IsNullOrWhiteSpace(_currentXtreamInfo.Protocol))
+                sb.AppendLine($"Proto   : {_currentXtreamInfo.Protocol}");
         }
 
         bool hasVideoTrack = false;

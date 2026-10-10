@@ -15,7 +15,9 @@ Download: <a href="https://github.com/azraelpc/aziptv/releases">https://github.c
 - **Keyboard-first navigation** - move through the channel list, search box, and group picker entirely from the keyboard
 - **URL history** - save and name your favourite playlists; window title shows the active playlist name
 - **URL playlist disk cache** - URL playlists are cached in a local `cache` folder (one file per playlist URL hash). On next load, the app compares remote `Content-Length` with the cached file size and skips re-download when unchanged; if download fails and cache exists, the cached copy is used. Invalid server responses are rejected before cache overwrite, so a bad or blocked response does not replace a previously valid cached playlist
-- **Playlist manager dialog** - *Load URL* now opens a saved-playlists manager (double-click or **Load** to open, **Copy** to copy the playlist URL, **Edit** for saved entries, and **Add IPTV M3U playlist** to save name+URL)
+- **Playlist manager dialog** - *Load URL* now opens a saved-playlists manager for both M3U and Xtream Codes entries (double-click or **Load** to open, **Copy** to copy the source, **Edit** for saved entries, **Add IPTV M3U playlist**, and **Add Xtream Codes playlist** with up to 16 hosts, username, password, and live/live+VOD selection). Pasted Xtream host text is normalized automatically.
+- **Xtream Codes playlists** - authenticate against one or more Xtream hosts with failover, remember the last working host, save the playlist by name, and show connection details such as active host, account creation date, expiry, connections, and formats in the `I` info overlay after a successful login
+- **Xtream fallback cache** - successful Xtream loads are cached locally so the app can reopen the generated channel list later if the Xtream API or host is temporarily unavailable
 - **Volume control** - mouse wheel, numpad `+`/`-`, or `M` to mute; overlay shows the current level in both windowed and fullscreen modes
 - **Arrow-key volume** - when no interactive panel/control is active, `↑` / `↓` act as volume `+5%` / `−5%`
 - **Always-on-top** - pin the window above other apps
@@ -110,7 +112,11 @@ dotnet run
 Settings and URL history are saved to `user.ini` next to the executable.  
 This file is excluded from version control (see [`.gitignore`](.gitignore)).
 
+Xtream Codes credentials are also saved in `user.ini`, but not in plain text. They are stored in a reversible app-owned encrypted format so the application remains portable: copying the program folder together with `user.ini` preserves access to the saved Xtream entries on another machine.
+
 URL playlist cache files are stored in a sibling `cache` folder next to the executable. Cache files are named `playlist_<hash>.m3u8` and can be safely deleted; they will be recreated as needed. If a newly-downloaded playlist response is invalid, the cache file is left untouched.
+
+Xtream cache files are also stored in that same `cache` folder as `xtream_<hash>.m3u8` plus a small JSON metadata sidecar. These generated M3U files can contain playable stream URLs and should be treated as sensitive runtime data even though the folder is ignored by Git.
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -118,13 +124,23 @@ URL playlist cache files are stored in a sibling `cache` folder next to the exec
 | `Language` | `en` or `es` | `en` |
 | `RemoveDuplicateChannels` | Always written as `0`; deduplication is permanently disabled | `0` |
 | `PlaylistUrl` / `PlaylistFile` | Last loaded playlist | - |
+| `ActiveXtreamPlaylistId` | Last loaded Xtream playlist entry, if any | - |
 | `LastStreamUrl` | Last played stream URL | - |
 | `LastChannelName` | Last played channel name (used on startup before playlist/channel metadata is reloaded) | - |
 | `LastGroup` | Last selected TV group in the channel browser | - |
 | `RecordingFolder` | Output folder for recordings (set via the REC dialog); defaults to the user's Desktop | - |
+| `XtreamHistory*` | Saved Xtream entries: name, hosts, username, encrypted password, live/live+VOD mode, and last successful host | - |
 | `[Favs_<id>]` sections | Per-playlist play counts (SHA-256 hashed, credential-safe) | - |
 
-Sensitive stream URLs (including any embedded credentials) are **never** stored in plain text - only the hostname is shown in the status bar.
+The status bar only shows hostnames, but local runtime data may still contain sensitive stream information: `user.ini` stores reversible Xtream credentials and the ignored `cache/` folder can contain generated Xtream stream URLs. Do not publish or share those runtime files.
+
+## Publishing Safety
+
+- The tracked repository is currently clean of runtime data: `bin/`, `obj/`, `cache/`, and `user.ini` are ignored by [`.gitignore`](.gitignore).
+- Before pushing to GitHub, check `git status --short --ignored` and confirm private runtime files only appear with `!!` ignored markers.
+- Do not manually add `user.ini`, `cache/`, build outputs, or recordings to a commit.
+- If you publish screenshots or sample config, redact playlist URLs, Xtream hostnames, usernames, and any on-screen full stream URLs shown by the `I` overlay.
+- If you share a portable build zip outside Git, remove `user.ini` and `cache/` first unless you explicitly intend to share those saved playlists and credentials.
 
 ## Dependencies
 
@@ -151,6 +167,16 @@ ffmpeg -err_detect ignore_err -i your_recording.ts -c copy -fflags +genpts recor
 ---
 
 ## Changelog
+
+### 2026-10-11
+
+- **Xtream Codes support** - added saved Xtream entries alongside M3U playlists, with username/password, live or live+VOD mode, multi-host failover, and last-successful-host retry
+- **Xtream authentication hardening** - invalid or placeholder Xtream auth responses are now treated as authentication failures instead of surfacing later as misleading channel-list errors
+- **Xtream info overlay** - `I` now shows Xtream-specific connection details including account creation time, expiry, formats, and whether the current result came from cache
+- **Xtream cache fallback** - successful Xtream loads are cached as generated local playlists so channels can still reopen when the provider API is temporarily unavailable
+- **Host list normalization** - pasted Xtream host text is cleaned automatically on paste, on focus loss, and before save
+- **Video hotkey focus reliability** - early clicks into the VLC surface now reassert focus more reliably so `Tab`, `I`, and the other player hotkeys are less likely to be missed at startup
+- **Stream info popup wrapping** - long URLs now wrap inside the popup instead of overflowing past the overlay bounds
 
 ### 2026-09-13
 

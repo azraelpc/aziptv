@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace AzIPTV;
@@ -15,6 +16,7 @@ public static class PlaylistService
 {
     // Single shared HttpClient — avoids socket exhaustion on repeated calls.
     private static readonly HttpClient Http;
+    private static readonly byte[] PortableSecretKey = SHA256.HashData(Encoding.UTF8.GetBytes("AzIPTV|XtreamPortableSecret|v1"));
 
     static PlaylistService()
     {
@@ -70,18 +72,19 @@ public static class PlaylistService
 
     // ── Settings ─────────────────────────────────────────────────────────────
 
-    public static (string? playlistUrl, string? playlistFile, string? lastStreamUrl) LoadSettings()
+    public static (string? playlistUrl, string? playlistFile, string? lastStreamUrl, string? activeXtreamPlaylistId) LoadSettings()
     {
-        if (!File.Exists(IniPath)) return (null, null, null);
+        if (!File.Exists(IniPath)) return (null, null, null, null);
 
-        string? pu = null, pf = null, ls = null;
+        string? pu = null, pf = null, ls = null, xt = null;
         foreach (var line in File.ReadLines(IniPath))
         {
             if      (TryGet(line, "PlaylistUrl=",   out var v)) pu = Decode(v);
             else if (TryGet(line, "PlaylistFile=",  out v))     pf = Decode(v);
             else if (TryGet(line, "LastStreamUrl=", out v))     ls = Decode(v);
+            else if (TryGet(line, "ActiveXtreamPlaylistId=", out v)) xt = Decode(v);
         }
-        return (pu, pf, ls);
+        return (pu, pf, ls, xt);
     }
 
     public static string LoadLastChannelName()
@@ -137,14 +140,14 @@ public static class PlaylistService
 
     public static void SaveTheme(string theme)
     {
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), theme);
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), theme, activeXtreamPlaylistId: xt);
     }
 
     public static void SaveLanguage(string lang)
     {
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lang);
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lang, activeXtreamPlaylistId: xt);
     }
 
     /// <summary>Returns the last recording folder, or empty string if never saved.</summary>
@@ -159,52 +162,56 @@ public static class PlaylistService
 
     public static void SaveRecordingFolder(string folder)
     {
-        var (pu, pf, ls) = LoadSettings();
+        var (pu, pf, ls, xt) = LoadSettings();
         WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty,
-                 LoadUrlHistory(), LoadTheme(), LoadLanguage(), LoadLastGroup(), folder);
+                 LoadUrlHistory(), LoadTheme(), LoadLanguage(), LoadLastGroup(), folder, activeXtreamPlaylistId: xt);
     }
 
     public static void SaveLastGroup(string group)
     {
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), LoadLanguage(), group);
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), LoadLanguage(), group, activeXtreamPlaylistId: xt);
     }
 
     public static void SaveSettings(string? playlistUrl, string? playlistFile,
-                                    string? lastStreamUrl = null)
+                                    string? lastStreamUrl = null,
+                                    string? activeXtreamPlaylistId = null)
     {
-        var (eu, ef, el) = LoadSettings();
+        var (eu, ef, el, ext) = LoadSettings();
         WriteIni(playlistUrl  ?? eu ?? string.Empty,
                  playlistFile ?? ef ?? string.Empty,
                  lastStreamUrl ?? el ?? string.Empty,
-                 LoadUrlHistory(), LoadTheme());
+                 LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: activeXtreamPlaylistId ?? ext);
     }
 
     public static void SaveLastStreamUrl(string url)
     {
-        var (pu, pf, _) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, url, LoadUrlHistory(), LoadTheme());
+        var (pu, pf, _, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, url, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: xt);
     }
 
     public static void SaveLastChannelName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lastChannelName: name);
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lastChannelName: name, activeXtreamPlaylistId: xt);
     }
 
     public static void SaveLastChannelLogoUrl(string logoUrl)
     {
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lastChannelLogoUrl: logoUrl ?? string.Empty);
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), lastChannelLogoUrl: logoUrl ?? string.Empty, activeXtreamPlaylistId: xt);
     }
 
     private static void WriteIni(string playlistUrl, string playlistFile,
                                   string lastStreamUrl, List<UrlHistoryEntry> history,
                                   string theme = "Dark", string language = "",
                                   string lastGroup = "", string recordingFolder = "",
-                                  string? lastChannelName = null, string? lastChannelLogoUrl = null)
+                                  string? lastChannelName = null, string? lastChannelLogoUrl = null,
+                                  string? activeXtreamPlaylistId = null,
+                                  List<XtreamPlaylistEntry>? xtreamHistory = null)
     {
+        xtreamHistory ??= LoadXtreamHistory();
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("[AzIPTV]");
         sb.AppendLine($"Theme={theme}");
@@ -214,6 +221,7 @@ public static class PlaylistService
         sb.AppendLine($"RecordingFolder={Encode(string.IsNullOrEmpty(recordingFolder) ? LoadRecordingFolder() : recordingFolder)}");
         sb.AppendLine($"PlaylistUrl={Encode(playlistUrl)}");
         sb.AppendLine($"PlaylistFile={Encode(playlistFile)}");
+        sb.AppendLine($"ActiveXtreamPlaylistId={Encode(activeXtreamPlaylistId ?? LoadSettings().activeXtreamPlaylistId ?? string.Empty)}");
         sb.AppendLine($"LastStreamUrl={Encode(lastStreamUrl)}");
         sb.AppendLine($"LastChannelName={Encode(lastChannelName ?? LoadLastChannelName())}");
         sb.AppendLine($"LastChannelLogoUrl={Encode(lastChannelLogoUrl ?? LoadLastChannelLogoUrl())}");
@@ -221,6 +229,16 @@ public static class PlaylistService
         {
             sb.AppendLine($"UrlHistoryUrl{i}={Encode(history[i].Url)}");
             sb.AppendLine($"UrlHistoryName{i}={Encode(history[i].Name)}");
+        }
+        for (int i = 0; i < xtreamHistory.Count; i++)
+        {
+            sb.AppendLine($"XtreamHistoryId{i}={Encode(xtreamHistory[i].Id)}");
+            sb.AppendLine($"XtreamHistoryName{i}={Encode(xtreamHistory[i].Name)}");
+            sb.AppendLine($"XtreamHistoryHosts{i}={Encode(string.Join("\n", xtreamHistory[i].Hosts))}");
+            sb.AppendLine($"XtreamHistoryUser{i}={Encode(xtreamHistory[i].Username)}");
+            sb.AppendLine($"XtreamHistoryPassword{i}={Encode(xtreamHistory[i].ProtectedPassword)}");
+            sb.AppendLine($"XtreamHistoryIncludeVod{i}={(xtreamHistory[i].IncludeVod ? 1 : 0)}");
+            sb.AppendLine($"XtreamHistoryLastHost{i}={Encode(xtreamHistory[i].LastSuccessfulHost ?? string.Empty)}");
         }
         // Preserve any non-[AzIPTV] sections (e.g. [Favs_…] play-count blocks).
         if (File.Exists(IniPath))
@@ -299,6 +317,83 @@ public static class PlaylistService
         return result;
     }
 
+    public static List<XtreamPlaylistEntry> LoadXtreamHistory()
+    {
+        var ids = new SortedDictionary<int, string>();
+        var names = new SortedDictionary<int, string>();
+        var hosts = new SortedDictionary<int, string[]>();
+        var users = new SortedDictionary<int, string>();
+        var passwords = new SortedDictionary<int, string>();
+        var includeVod = new SortedDictionary<int, bool>();
+        var lastHosts = new SortedDictionary<int, string>();
+        if (!File.Exists(IniPath)) return new List<XtreamPlaylistEntry>();
+
+        foreach (var rawLine in File.ReadLines(IniPath))
+        {
+            var line = rawLine.TrimStart();
+            if (line.StartsWith("XtreamHistoryId", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 15, out var n, out var value) && Decode(value) is string decoded && !string.IsNullOrWhiteSpace(decoded))
+                    ids[n] = decoded;
+            }
+            else if (line.StartsWith("XtreamHistoryName", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 17, out var n, out var value) && Decode(value) is string decoded)
+                    names[n] = decoded;
+            }
+            else if (line.StartsWith("XtreamHistoryHosts", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 18, out var n, out var value) && Decode(value) is string decoded)
+                    hosts[n] = decoded.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+            else if (line.StartsWith("XtreamHistoryUser", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 17, out var n, out var value) && Decode(value) is string decoded)
+                    users[n] = decoded;
+            }
+            else if (line.StartsWith("XtreamHistoryPassword", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 21, out var n, out var value) && Decode(value) is string decoded)
+                    passwords[n] = decoded;
+            }
+            else if (line.StartsWith("XtreamHistoryIncludeVod", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 23, out var n, out var value))
+                    includeVod[n] = string.Equals(value, "1", StringComparison.Ordinal);
+            }
+            else if (line.StartsWith("XtreamHistoryLastHost", StringComparison.Ordinal))
+            {
+                if (TryReadIndexedValue(line, 22, out var n, out var value) && Decode(value) is string decoded)
+                    lastHosts[n] = decoded;
+            }
+        }
+
+        var result = new List<XtreamPlaylistEntry>(ids.Count);
+        foreach (var (index, id) in ids)
+        {
+            if (!hosts.TryGetValue(index, out var itemHosts) || itemHosts.Length == 0)
+                continue;
+            if (!users.TryGetValue(index, out var username) || string.IsNullOrWhiteSpace(username))
+                continue;
+            if (!passwords.TryGetValue(index, out var protectedPassword) || string.IsNullOrWhiteSpace(protectedPassword))
+                continue;
+
+            var name = names.TryGetValue(index, out var loadedName) && !string.IsNullOrWhiteSpace(loadedName)
+                ? loadedName
+                : $"Xtream #{index + 1}";
+            result.Add(new XtreamPlaylistEntry(
+                id,
+                name,
+                itemHosts,
+                username,
+                protectedPassword,
+                includeVod.TryGetValue(index, out var vod) && vod,
+                lastHosts.TryGetValue(index, out var lastHost) && !string.IsNullOrWhiteSpace(lastHost) ? lastHost : null));
+        }
+
+        return result;
+    }
+
     public static void AddUrlToHistory(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
@@ -310,8 +405,8 @@ public static class PlaylistService
         history.Insert(0, new UrlHistoryEntry(url, defaultName));
         if (history.Count > MaxUrlHistory)
             history.RemoveRange(MaxUrlHistory, history.Count - MaxUrlHistory);
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme());
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme(), activeXtreamPlaylistId: xt);
     }
 
     public static void SaveUrlHistoryEntry(string originalUrl, string url, string name)
@@ -336,16 +431,16 @@ public static class PlaylistService
         if (history.Count > MaxUrlHistory)
             history.RemoveRange(MaxUrlHistory, history.Count - MaxUrlHistory);
 
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme());
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme(), activeXtreamPlaylistId: xt);
     }
 
     public static void RemoveUrlFromHistory(string url)
     {
         var history = LoadUrlHistory();
         history.RemoveAll(e => string.Equals(e.Url, url, StringComparison.OrdinalIgnoreCase));
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme());
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme(), activeXtreamPlaylistId: xt);
     }
 
     public static void UpdateUrlName(string url, string name)
@@ -359,8 +454,170 @@ public static class PlaylistService
                 break;
             }
         }
-        var (pu, pf, ls) = LoadSettings();
-        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme());
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, history, LoadTheme(), activeXtreamPlaylistId: xt);
+    }
+
+    public static XtreamPlaylistEntry? SaveXtreamHistoryEntry(string originalId, XtreamPlaylistDraft draft)
+    {
+        if (string.IsNullOrWhiteSpace(draft.Name) || draft.Hosts.Count == 0 || string.IsNullOrWhiteSpace(draft.Username) || string.IsNullOrWhiteSpace(draft.Password))
+            return null;
+
+        var history = LoadXtreamHistory();
+        var existingEntry = history.FirstOrDefault(e => string.Equals(e.Id, originalId, StringComparison.OrdinalIgnoreCase));
+        var originalIndex = history.FindIndex(e => string.Equals(e.Id, originalId, StringComparison.OrdinalIgnoreCase));
+        if (originalIndex >= 0)
+            history.RemoveAt(originalIndex);
+
+        var id = string.IsNullOrWhiteSpace(draft.Id) ? Guid.NewGuid().ToString("N") : draft.Id;
+        history.RemoveAll(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+
+        var sanitizedHosts = draft.Hosts.Select(h => h.Trim()).Where(h => !string.IsNullOrWhiteSpace(h)).Take(XtreamPlaylistLimits.MaxHosts).ToArray();
+        var lastSuccessfulHost = existingEntry?.LastSuccessfulHost;
+        if (string.IsNullOrWhiteSpace(lastSuccessfulHost) || !sanitizedHosts.Any(h => string.Equals(h, lastSuccessfulHost, StringComparison.OrdinalIgnoreCase)))
+            lastSuccessfulHost = null;
+
+        var entry = new XtreamPlaylistEntry(
+            id,
+            draft.Name.Trim(),
+            sanitizedHosts,
+            draft.Username.Trim(),
+            ProtectSecret(draft.Password),
+            draft.IncludeVod,
+            lastSuccessfulHost);
+        if (entry.Hosts.Count == 0)
+            return null;
+
+        if (originalIndex >= 0 && originalIndex <= history.Count)
+            history.Insert(originalIndex, entry);
+        else
+            history.Insert(0, entry);
+
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: xt, xtreamHistory: history);
+        return entry;
+    }
+
+    public static void RemoveXtreamHistoryEntry(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return;
+
+        var history = LoadXtreamHistory();
+        history.RemoveAll(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+        var (pu, pf, ls, xt) = LoadSettings();
+        var nextXtream = string.Equals(xt, id, StringComparison.OrdinalIgnoreCase) ? string.Empty : xt;
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: nextXtream, xtreamHistory: history);
+    }
+
+    public static XtreamPlaylistEntry? FindXtreamHistoryEntry(string id)
+        => LoadXtreamHistory().FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    public static XtreamPlaylistEntry? SaveXtreamLastSuccessfulHost(string id, string host)
+    {
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(host))
+            return null;
+
+        var history = LoadXtreamHistory();
+        var index = history.FindIndex(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+            return null;
+
+        var updated = history[index] with { LastSuccessfulHost = host.Trim() };
+        history[index] = updated;
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: xt, xtreamHistory: history);
+        return updated;
+    }
+
+    public static void MigrateXtreamSecretsToPortableFormat()
+    {
+        var history = LoadXtreamHistory();
+        if (history.Count == 0)
+            return;
+
+        var changed = false;
+        for (int i = 0; i < history.Count; i++)
+        {
+            var current = history[i].ProtectedPassword;
+            if (current.StartsWith("aes:", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!TryDecodeLegacySecret(current, out var plainText))
+                continue;
+
+            history[i] = history[i] with { ProtectedPassword = ProtectSecret(plainText) };
+            changed = true;
+        }
+
+        if (!changed)
+            return;
+
+        var (pu, pf, ls, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, ls ?? string.Empty, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: xt, xtreamHistory: history);
+    }
+
+    public static string ProtectSecret(string plainText)
+    {
+        if (string.IsNullOrEmpty(plainText)) return string.Empty;
+
+        try
+        {
+            using var aes = Aes.Create();
+            aes.Key = PortableSecretKey;
+            aes.GenerateIV();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            using var encryptor = aes.CreateEncryptor();
+            var plainBytes = Encoding.UTF8.GetBytes(plainText);
+            var cipherBytes = encryptor.TransformFinalBlock(plainBytes, 0, plainBytes.Length);
+            var payload = new byte[aes.IV.Length + cipherBytes.Length];
+            Buffer.BlockCopy(aes.IV, 0, payload, 0, aes.IV.Length);
+            Buffer.BlockCopy(cipherBytes, 0, payload, aes.IV.Length, cipherBytes.Length);
+            return "aes:" + Convert.ToBase64String(payload);
+        }
+        catch
+        {
+        }
+
+        return "base64:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(plainText));
+    }
+
+    public static string UnprotectSecret(string protectedText)
+    {
+        if (string.IsNullOrWhiteSpace(protectedText)) return string.Empty;
+
+        try
+        {
+            if (protectedText.StartsWith("aes:", StringComparison.OrdinalIgnoreCase))
+            {
+                var payload = Convert.FromBase64String(protectedText[4..]);
+                using var aes = Aes.Create();
+                aes.Key = PortableSecretKey;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                var ivSize = aes.BlockSize / 8;
+                if (payload.Length <= ivSize)
+                    return string.Empty;
+
+                var iv = new byte[ivSize];
+                var cipherBytes = new byte[payload.Length - ivSize];
+                Buffer.BlockCopy(payload, 0, iv, 0, iv.Length);
+                Buffer.BlockCopy(payload, iv.Length, cipherBytes, 0, cipherBytes.Length);
+                aes.IV = iv;
+                using var decryptor = aes.CreateDecryptor();
+                var plainBytes = decryptor.TransformFinalBlock(cipherBytes, 0, cipherBytes.Length);
+                return Encoding.UTF8.GetString(plainBytes);
+            }
+
+            if (TryDecodeLegacySecret(protectedText, out var plainText))
+                return plainText;
+        }
+        catch
+        {
+        }
+
+        return protectedText;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -515,5 +772,45 @@ public static class PlaylistService
         var v = span[key.Length..].Trim();
         value = v.IsEmpty ? null : v.ToString();
         return true;
+    }
+
+    private static bool TryReadIndexedValue(string line, int prefixLength, out int index, out string value)
+    {
+        index = -1;
+        value = string.Empty;
+        int eq = line.IndexOf('=');
+        if (eq < 0 || eq <= prefixLength)
+            return false;
+        if (!int.TryParse(line.AsSpan(prefixLength, eq - prefixLength), out index))
+            return false;
+        value = line[(eq + 1)..];
+        return true;
+    }
+
+    private static bool TryDecodeLegacySecret(string protectedText, out string plainText)
+    {
+        plainText = string.Empty;
+        try
+        {
+            if (protectedText.StartsWith("dpapi:", StringComparison.OrdinalIgnoreCase) && OperatingSystem.IsWindows())
+            {
+                var payload = Convert.FromBase64String(protectedText[6..]);
+                var entropy = Encoding.UTF8.GetBytes(nameof(AzIPTV));
+                var plain = ProtectedData.Unprotect(payload, entropy, DataProtectionScope.CurrentUser);
+                plainText = Encoding.UTF8.GetString(plain);
+                return true;
+            }
+
+            if (protectedText.StartsWith("base64:", StringComparison.OrdinalIgnoreCase))
+            {
+                plainText = Encoding.UTF8.GetString(Convert.FromBase64String(protectedText[7..]));
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
     }
 }

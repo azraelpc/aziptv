@@ -33,6 +33,7 @@ public sealed class HelpDialog : Window
             ("L",            "Load from file",               "Cargar archivo"),
             ("R",            "Record / Stop recording",      "Grabar / Stop"),
             ("M",            "Mute / Unmute",                "Silenciar / Activar"),
+            ("I",            "Show stream / Xtream info",    "Mostrar info del stream / Xtream"),
             ("H",            "Show this help",               "Mostrar ayuda"),
             ("Q",            "Press again while message is visible to quit",   "Pulsa otra vez mientras el mensaje este visible para salir"),
             ("A",            "Next aspect ratio",            "Siguiente relaci\u00f3n aspecto"),
