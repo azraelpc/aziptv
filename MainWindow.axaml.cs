@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     private DispatcherTimer? _recBlinkTimer;
     private DispatcherTimer? _recDiskTimer;
     private DispatcherTimer? _streamInfoTimer;
+    private DateTime         _lastStreamInfoToggleUtc = DateTime.MinValue;
     private DispatcherTimer? _quitConfirmTimer;
     private bool             _recCloseWhenDone;
     private bool             _quitConfirmPending;
@@ -777,20 +778,24 @@ public partial class MainWindow : Window
     {
         try
         {
-            await ValidateChannelContentAsync(url);
-
             if (playAttemptId != _playAttemptId || !string.Equals(url, _currentUrl, StringComparison.Ordinal))
                 return;
 
+            // Do not preflight or re-validate the channel URL with HttpClient.
+            // IPTV servers frequently use 302/303/307 redirects and a preflight
+            // can behave differently from VLC. LibVLC is already configured below
+            // with the VLC user agent, cookies and referrer, and should handle the
+            // stream and all redirects directly.
             _ = ProbeCurrentStreamKindAsync(url);
             _media?.Dispose();
             _media = new Media(libVlc, new Uri(url));
-            if (_isRecording && !string.IsNullOrEmpty(_recordingPath))
+            if (Uri.TryCreate(url, UriKind.Absolute, out var playableUri)
+                && playableUri.Scheme.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
-                var actualPath = GetUniqueRecordingPath(_recordingPath);
-                var safePath   = actualPath.Replace('\\', '/');
-                _media.AddOption($":sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst={safePath}}}}}");
-                _media.AddOption(":sout-keep");
+                _media.AddOption(":http-user-agent=VLC/3.0.21");
+                _media.AddOption(":http-forward-cookies");
+                _media.AddOption($":http-referrer={playableUri.GetLeftPart(UriPartial.Authority)}");
+                _media.AddOption(":http-reconnect");
             }
             PlaylistService.SaveLastStreamUrl(url);
             PlaylistService.SaveLastChannelName(_currentChannelName);
@@ -1853,6 +1858,16 @@ public partial class MainWindow : Window
     // Called by the WH_KEYBOARD_LL hook in VideoView when VLC HWNDs have focus.
     private void OnVideoKeyPressed(uint vkCode)
     {
+        if (IsSidebarKeyboardContext())
+        {
+            if (vkCode == 0x1B) // VK_ESCAPE
+                CloseSidePanel();
+            return;
+        }
+
+        if (!CanHandlePlayerShortcuts())
+            return;
+
         bool panelOpen = SidePanelPopup.IsOpen;
         switch (vkCode)
         {
@@ -1864,19 +1879,19 @@ public partial class MainWindow : Window
                 else if (WindowState == WindowState.FullScreen) ToggleFullScreen();
                 break;
             case 0x46: // VK_F
-                if (!panelOpen) ToggleFullScreen();
+                ToggleFullScreen();
                 break;
-                case 0x50: // VK_P
-                if (!panelOpen) OnPlayClicked(null, null!);
+            case 0x50: // VK_P
+                OnPlayClicked(null, null!);
                 break;
             case 0x55: // VK_U
-                if (!panelOpen) OnLoadFromUrlClicked(null, null!);
+                OnLoadFromUrlClicked(null, null!);
                 break;
             case 0x4C: // VK_L
-                if (!panelOpen) OnLoadFromFileClicked(null, null!);
+                OnLoadFromFileClicked(null, null!);
                 break;
             case 0x52: // VK_R
-                if (!panelOpen) OnRecClicked(null, null!);
+                OnRecClicked(null, null!);
                 break;
             case 0x6B: // VK_ADD (numpad +)
                 AdjustVolume(5);
@@ -1885,129 +1900,154 @@ public partial class MainWindow : Window
                 AdjustVolume(-5);
                 break;
             case 0x26: // VK_UP
-                if (CanUseArrowKeysForVolume()) AdjustVolume(5);
+                AdjustVolume(5);
                 break;
             case 0x28: // VK_DOWN
-                if (CanUseArrowKeysForVolume()) AdjustVolume(-5);
+                AdjustVolume(-5);
                 break;
             case 0x4D: // VK_M
-                if (!panelOpen) ToggleMute();
+                ToggleMute();
                 break;
             case 0x48: // VK_H
-                if (!panelOpen) ToggleHelp();
+                ToggleHelp();
                 break;
             case 0x51: // VK_Q
                 if (IsQuitConfirmationVisible() || CanUsePlayerOnlyHotkeys()) RequestQuitConfirmation();
                 else CancelQuitConfirmation();
                 break;
             case 0x41: // VK_A — aspect ratio
-                if (!panelOpen) NextAspectRatio();
+                NextAspectRatio();
                 break;
-            case 0x53: // VK_S — audio track (sound)
-                if (!panelOpen) NextAudioTrack();
+            case 0x53: // VK_S — audio track
+                NextAudioTrack();
                 break;
-            case 0x54: // VK_T — subtitle track (text)
-                if (!panelOpen) NextSubtitleTrack();
+            case 0x54: // VK_T — subtitle track
+                NextSubtitleTrack();
+                break;
+            case 0x49: // VK_I — stream info
+                ToggleStreamInfo();
                 break;
             case 0x25: // VK_LEFT — seek back 5 s (VOD)
-                if (!panelOpen) AccumulateSeek(-5_000);
+                AccumulateSeek(-5_000);
                 break;
             case 0x27: // VK_RIGHT — seek forward 5 s (VOD)
-                if (!panelOpen) AccumulateSeek(5_000);
+                AccumulateSeek(5_000);
                 break;
         }
     }
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        bool panelOpen = SidePanelPopup.IsOpen;
+        if (IsSidebarKeyboardContext())
+        {
+            if (e.Key == Key.Escape)
+            {
+                CloseSidePanel();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (!CanHandlePlayerShortcuts())
+            return;
 
         switch (e.Key)
         {
             case Key.Tab:
                 ToggleSidePanel();
-                e.Handled = true;  // prevent focus traversal
+                e.Handled = true;
                 break;
             case Key.Escape:
-                if (panelOpen) { CloseSidePanel(); e.Handled = true; }
-                else if (WindowState == WindowState.FullScreen) { ToggleFullScreen(); e.Handled = true; }
+                if (WindowState == WindowState.FullScreen) { ToggleFullScreen(); e.Handled = true; }
                 break;
             case Key.F:
-                if (!panelOpen) { ToggleFullScreen(); e.Handled = true; }
+                ToggleFullScreen(); e.Handled = true;
                 break;
             case Key.P:
-                if (!panelOpen) { OnPlayClicked(null, null!); e.Handled = true; }
+                OnPlayClicked(null, null!); e.Handled = true;
                 break;
             case Key.U:
-                if (!panelOpen) { OnLoadFromUrlClicked(null, null!); e.Handled = true; }
+                OnLoadFromUrlClicked(null, null!); e.Handled = true;
                 break;
             case Key.L:
-                if (!panelOpen) { OnLoadFromFileClicked(null, null!); e.Handled = true; }
+                OnLoadFromFileClicked(null, null!); e.Handled = true;
                 break;
             case Key.R:
-                if (!panelOpen) { OnRecClicked(null, null!); e.Handled = true; }
+                OnRecClicked(null, null!); e.Handled = true;
                 break;
-            case Key.Add:      // numpad +
+            case Key.Add:
                 AdjustVolume(5); e.Handled = true;
                 break;
-            case Key.Subtract: // numpad -
+            case Key.Subtract:
                 AdjustVolume(-5); e.Handled = true;
                 break;
             case Key.Up:
-                if (CanUseArrowKeysForVolume()) { AdjustVolume(5); e.Handled = true; }
+                AdjustVolume(5); e.Handled = true;
                 break;
             case Key.Down:
-                if (CanUseArrowKeysForVolume()) { AdjustVolume(-5); e.Handled = true; }
+                AdjustVolume(-5); e.Handled = true;
                 break;
             case Key.M:
-                if (!panelOpen) { ToggleMute(); e.Handled = true; }
+                ToggleMute(); e.Handled = true;
                 break;
             case Key.H:
-                if (!panelOpen) { ToggleHelp(); e.Handled = true; }
+                ToggleHelp(); e.Handled = true;
                 break;
             case Key.Q:
                 if (IsQuitConfirmationVisible() || CanUsePlayerOnlyHotkeys()) { RequestQuitConfirmation(); e.Handled = true; }
                 else CancelQuitConfirmation();
                 break;
             case Key.A:
-                if (!panelOpen) { NextAspectRatio(); e.Handled = true; }
+                NextAspectRatio(); e.Handled = true;
                 break;
             case Key.S:
-                if (!panelOpen) { NextAudioTrack(); e.Handled = true; }
+                NextAudioTrack(); e.Handled = true;
                 break;
             case Key.T:
-                if (!panelOpen) { NextSubtitleTrack(); e.Handled = true; }
+                NextSubtitleTrack(); e.Handled = true;
                 break;
             case Key.Left:
-                if (!panelOpen) { AccumulateSeek(-5_000); e.Handled = true; }
+                AccumulateSeek(-5_000); e.Handled = true;
                 break;
             case Key.Right:
-                if (!panelOpen) { AccumulateSeek(5_000); e.Handled = true; }
+                AccumulateSeek(5_000); e.Handled = true;
                 break;
             case Key.I:
-                if (!panelOpen)
-                {
-                    if (StreamInfoPopup.IsOpen) StopStreamInfo();
-                    else ShowStreamInfo();
-                    e.Handled = true;
-                }
+                ToggleStreamInfo();
+                e.Handled = true;
                 break;
         }
     }
 
-    private bool CanUseArrowKeysForVolume()
+    private bool CanHandlePlayerShortcuts()
     {
-        if (SidePanelPopup.IsOpen)
+        if (HasBlockingOptionContext())
             return false;
 
         if (VideoHost.WantsVideoHotkeys)
             return true;
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        return focused is null || !IsInteractiveControl(focused);
+        return focused is null || !IsHotkeyBlockedControl(focused);
     }
 
-    private bool CanUsePlayerOnlyHotkeys() => CanUseArrowKeysForVolume();
+    private bool CanUsePlayerOnlyHotkeys() => CanHandlePlayerShortcuts();
+
+    private bool IsSidebarKeyboardContext() => SidePanelPopup.IsOpen;
+
+    private bool HasBlockingOptionContext()
+    {
+        if (_helpDialog is { IsVisible: true })
+            return true;
+
+        foreach (var owned in OwnedWindows)
+        {
+            if (owned.IsVisible)
+                return true;
+        }
+
+        return false;
+    }
 
     private void OnAnyPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -2016,14 +2056,12 @@ public partial class MainWindow : Window
         CancelQuitConfirmation();
     }
 
-    private static bool IsInteractiveControl(IInputElement focused)
+    private static bool IsHotkeyBlockedControl(IInputElement focused)
         => focused is TextBox
         || focused is ComboBox
         || focused is ListBox
         || focused is ListBoxItem
-        || focused is Slider
-        || focused is Button
-        || focused is ToggleButton;
+        || focused is Slider;
 
     // ── Volume ──────────────────────────────────────────────────────────────
 
@@ -2198,6 +2236,29 @@ public partial class MainWindow : Window
         InvalidM3uContent.EnsureValid(sample, url);
     }
 
+    private static async Task<string> ResolvePlayableChannelUrlAsync(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || !uri.Scheme.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            return url;
+
+        using var response = await HlsProbeHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+
+        var resolvedUrl = response.RequestMessage?.RequestUri?.ToString() ?? url;
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        var shouldProbeText = IsLikelyHlsUrl(resolvedUrl) || IsTextLikeMediaType(mediaType);
+
+        if (shouldProbeText)
+        {
+            using var stream = await response.Content.ReadAsStreamAsync();
+            var sample = await ReadProbeBytesAsync(stream, 4096);
+            InvalidM3uContent.EnsureValid(sample, resolvedUrl);
+        }
+
+        return resolvedUrl;
+    }
+
     private void RequestQuitConfirmation()
     {
         if (IsQuitConfirmationVisible())
@@ -2273,10 +2334,34 @@ public partial class MainWindow : Window
         return false;
     }
 
+    private void ToggleStreamInfo()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ToggleStreamInfo);
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now - _lastStreamInfoToggleUtc < TimeSpan.FromMilliseconds(300))
+            return;
+
+        _lastStreamInfoToggleUtc = now;
+
+        if (StreamInfoPopup.IsOpen)
+            StopStreamInfo();
+        else
+            ShowStreamInfo();
+    }
+
     private void ShowStreamInfo()
     {
-        if (_mediaPlayer is null) return;
-        ShowNowPlayingOverlay();
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ShowStreamInfo);
+            return;
+        }
+
         var sb = new System.Text.StringBuilder();
 
         if (!string.IsNullOrEmpty(_currentChannelName))
@@ -2348,7 +2433,7 @@ public partial class MainWindow : Window
 
         if (!hasVideoTrack)
         {
-            var fps = _mediaPlayer.Fps;
+            var fps = _mediaPlayer?.Fps ?? 0f;
             sb.AppendLine();
             sb.Append("Video   : ");
             sb.AppendLine(fps > 0f ? $"{fps:0.##} fps" : "(info not yet available)");

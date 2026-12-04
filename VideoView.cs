@@ -288,13 +288,18 @@ public class VideoView : NativeControlHost
             // Only WM_KEYDOWN / WM_SYSKEYDOWN; ignore key-up events.
             if (msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN)
             {
-                // GetFocus() is thread-affine and can lag during startup / after the
-                // first click into VLC's child HWNDs. Accept the key when our top-level
-                // window is foreground and the video had focus recently.
-                bool appIsForeground = _rootHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() == _rootHwnd;
-                IntPtr focused = NativeMethods.GetFocus();
-                if (appIsForeground && (IsDescendantOfVideoHwnd(focused) || HasRecentVideoInteraction()))
+                // GetFocus() is thread-affine and may return stale/zero state for VLC's
+                // native child HWNDs. Instead, verify the foreground window belongs to
+                // our application by walking it to its root window.
+                IntPtr foreground = NativeMethods.GetForegroundWindow();
+                bool appIsForeground = _rootHwnd != IntPtr.Zero &&
+                    (foreground == _rootHwnd
+                     || (foreground != IntPtr.Zero
+                         && NativeMethods.GetAncestor(foreground, NativeMethods.GA_ROOT) == _rootHwnd));
+
+                if (appIsForeground)
                 {
+                    MarkVideoInteraction();
                     var data = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                     uint vk = data.vkCode;
                     Dispatcher.UIThread.Post(() =>
@@ -404,6 +409,11 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr GetParent(IntPtr hWnd);
+
+    public const uint GA_ROOT = 2;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport("user32.dll")]
     public static extern uint GetDoubleClickTime();
