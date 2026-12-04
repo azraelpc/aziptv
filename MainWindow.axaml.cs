@@ -789,6 +789,13 @@ public partial class MainWindow : Window
             _ = ProbeCurrentStreamKindAsync(url);
             _media?.Dispose();
             _media = new Media(libVlc, new Uri(url));
+            if (_isRecording && !string.IsNullOrEmpty(_recordingPath))
+            {
+                var actualPath = GetUniqueRecordingPath(_recordingPath);
+                var safePath   = actualPath.Replace('\\', '/');
+                _media.AddOption($":sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst={safePath}}}}}");
+                _media.AddOption(":sout-keep");
+            }
             if (Uri.TryCreate(url, UriKind.Absolute, out var playableUri)
                 && playableUri.Scheme.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
