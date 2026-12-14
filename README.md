@@ -67,6 +67,12 @@ Or run directly:
 dotnet run
 ```
 
+## Loading Playlists
+
+Selecting a new URL, local file, or Xtream playlist stops the current stream and clears the previous channels, groups, favourites view, and in-memory logo cache before loading begins. If loading fails, the previous list and stream remain unloaded; the on-disk playlist caches are not removed. Canceling the selection leaves the current list and playback unchanged.
+
+Loading another playlist is disabled during an active recording, including the `U` and `L` shortcuts. It becomes available again when recording stops. On a normal application restart, the last saved playlist and stream can still be restored.
+
 ## Keyboard Shortcuts
 
 ### Global (video has focus or panel is closed)
@@ -77,15 +83,15 @@ dotnet run
 | `Esc` | Close channel browser / exit fullscreen |
 | `P` | Play / Pause - pauses (freezes frame) on live; resumes on VOD |
 | `F` | Toggle fullscreen |
-| `U` | Load playlist from URL |
-| `L` | Load playlist from file |
+| `U` | Load playlist from URL (disabled while recording) |
+| `L` | Load playlist from file (disabled while recording) |
 | `A` | Next aspect ratio |
 | `S` | Next audio track |
 | `T` | Next subtitle track |
 | `←` / `→` | Seek −5 s / +5 s (VOD only - additive, commits after 800 ms) |
 | `R` | Open recording scheduler (start now or scheduled, optional duration + auto-close) |
 | `I` | Show stream info overlay (codec, resolution, fps, audio, playlist, full URL - 10 s, click, or press `I` again to dismiss); also shows now-playing popup |
-| `M` | Mute / Unmute |
+| `M` | Mute / Unmute; the indicator stays visible while muted and mute resets on restart |
 | `H` | Show keyboard shortcuts help |
 | `Q` | Press once to show quit confirmation; press again while the message is still visible to quit |
 | `↑` / `↓` | Volume +5 % / −5 % (when no interactive panel/control is active) |
@@ -126,8 +132,9 @@ Xtream cache files are also stored in that same `cache` folder as `xtream_<hash>
 | `RemoveDuplicateChannels` | Always written as `0`; deduplication is permanently disabled | `0` |
 | `PlaylistUrl` / `PlaylistFile` | Last loaded playlist | - |
 | `ActiveXtreamPlaylistId` | Last loaded Xtream playlist entry, if any | - |
-| `LastStreamUrl` | Last played stream URL | - |
+| `LastStreamUrl` | Last played stream URL; cleared when manually starting a playlist load | - |
 | `LastChannelName` | Last played channel name (used on startup before playlist/channel metadata is reloaded) | - |
+| `LastChannelLogoUrl` | Last played channel logo URL; cleared with the last stream | - |
 | `LastGroup` | Last selected TV group in the channel browser | - |
 | `RecordingFolder` | Output folder for recordings (set via the REC dialog); defaults to the user's Desktop | - |
 | `XtreamHistory*` | Saved Xtream entries: name, hosts, username, encrypted password, live/live+VOD mode, and last successful host | - |
