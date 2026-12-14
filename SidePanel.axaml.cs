@@ -26,7 +26,7 @@ public partial class SidePanel : UserControl
     public event Action<string>?  GroupSelectionChanged;
 
     // Cache VMs so logos don't reload on every keystroke filter.
-    private readonly Dictionary<string, ChannelVm> _vmCache = new();
+    private Dictionary<string, ChannelVm> _vmCache = new();
 
     // True while the group dropdown was opened by keyboard (Up-arrow from channel list).
     // Lets DropDownClosed know it should return focus to the channel list.
@@ -56,6 +56,23 @@ public partial class SidePanel : UserControl
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
+
+    public void ClearChannels()
+    {
+        ChannelList.SelectedItem = null;
+        ChannelList.ItemsSource = EmptyChannels;
+        _allChannels = new List<Channel>();
+        _groupedChannels = new Dictionary<string, List<Channel>>();
+        _playCounts = new Dictionary<string, int>();
+        _favouriteChannels = new List<Channel>();
+        _vmCache = new Dictionary<string, ChannelVm>();
+
+        _updatingGroups = true;
+        try { RebuildGroupCombo(); }
+        finally { _updatingGroups = false; }
+
+        UpdateChannelListPlaceholder();
+    }
 
     public void LoadChannels(ParseResult result, Dictionary<string, int>? playCounts = null)
     {

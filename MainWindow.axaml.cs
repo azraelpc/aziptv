@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -160,6 +161,7 @@ public partial class MainWindow : Window
         // Avalonia forces all Popups to be system-topmost which we don't want.
         SidePanelPopup.Opened    += OnSidePanelPopupOpened;
         RecIndicatorPopup.Opened += OnRecIndicatorPopupOpened;
+        MuteIndicatorPopup.Opened += OnMuteIndicatorPopupOpened;
         NowPlayingPopup.Opened   += OnNowPlayingPopupOpened;
         StreamInfoPopup.Opened   += OnStreamInfoPopupOpened;
         CenteredMessagePopup.Opened += OnCenteredMessagePopupOpened;
@@ -224,6 +226,7 @@ public partial class MainWindow : Window
         {
             _libVlc = new LibVLC("--http-user-agent=VLC", "--network-caching=2000");
             _mediaPlayer = new MediaPlayer(_libVlc);
+            _mediaPlayer.Mute = false;
             _mediaPlayer.EndReached       += OnEndReached;
             _mediaPlayer.EncounteredError += OnPlaybackError;
             _mediaPlayer.Buffering        += OnBuffering;
@@ -297,6 +300,7 @@ public partial class MainWindow : Window
             PinButton.Content        = T("📌 On Top",         "📌 Encima");
             HelpButton.Content       = T("❓ Help (H)",        "❓ Ayuda (H)");
             LangButton.Content       = _uiLang == "en" ? "EN" : "ES";
+            MuteIndicatorText.Text   = T("🔇 Muted", "🔇 Silenciado");
             RefreshWebButton();
             PlayButton.Content = _mediaPlayer?.IsPlaying == true
                 ? T("\u23F8  Pause (P)",  "\u23F8  Pausa (P)")
@@ -357,7 +361,7 @@ public partial class MainWindow : Window
             var xtreamEntry = PlaylistService.FindXtreamHistoryEntry(activeXtreamPlaylistId);
             if (xtreamEntry is not null)
             {
-                var loaded = await LoadXtreamPlaylistAsync(xtreamEntry, playFirst: false, showSidePanel: ShouldShowSidePanelForStartupLoad());
+                var loaded = await LoadXtreamPlaylistAsync(xtreamEntry, playFirst: false, showSidePanel: ShouldShowSidePanelForStartupLoad(), preservePlayback: true);
                 if (loaded)
                     return;
             }
@@ -370,13 +374,13 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(playlistUrl))
         {
             ClearCurrentXtreamState();
-            _currentPlaylistId = PlaylistService.GetPlaylistId(playlistUrl);
-            _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = ResolveUrlListName(playlistUrl);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            var loadId = BeginPlaylistLoad(listTitle);
+            var loadId = BeginPlaylistLoad(listTitle, preservePlayback: true);
             try
             {
+                _currentPlaylistId = PlaylistService.GetPlaylistId(playlistUrl);
+                _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
                 var totalSw = Stopwatch.StartNew();
                 var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromUrlAsync(playlistUrl, progress);
@@ -395,13 +399,13 @@ public partial class MainWindow : Window
         else if (!string.IsNullOrEmpty(playlistFile))
         {
             ClearCurrentXtreamState();
-            _currentPlaylistId = PlaylistService.GetPlaylistId(playlistFile);
-            _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = Path.GetFileNameWithoutExtension(playlistFile);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            var loadId = BeginPlaylistLoad(listTitle);
+            var loadId = BeginPlaylistLoad(listTitle, preservePlayback: true);
             try
             {
+                _currentPlaylistId = PlaylistService.GetPlaylistId(playlistFile);
+                _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
                 var totalSw = Stopwatch.StartNew();
                 var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromFileAsync(playlistFile, progress);
@@ -421,13 +425,13 @@ public partial class MainWindow : Window
         {
             ClearCurrentXtreamState();
             var defaultUrl = PlaylistService.FixedPlaylistUrl;
-            _currentPlaylistId = PlaylistService.GetPlaylistId(defaultUrl);
-            _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
             var listTitle = ResolveUrlListName(defaultUrl);
             AppLogger.Log(BuildLoadingPlaylistMessage(listTitle));
-            var loadId = BeginPlaylistLoad(listTitle);
+            var loadId = BeginPlaylistLoad(listTitle, preservePlayback: true);
             try
             {
+                _currentPlaylistId = PlaylistService.GetPlaylistId(defaultUrl);
+                _playCounts = PlaylistService.LoadPlayCounts(_currentPlaylistId);
                 var totalSw = Stopwatch.StartNew();
                 var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
                 var result = await PlaylistService.LoadFromUrlAsync(defaultUrl, progress);
@@ -460,8 +464,7 @@ public partial class MainWindow : Window
                 _isPlaylistLoading = loading;
                 _loadingPlaylistTitle = loading ? listTitle : null;
                 _loadingProgressText = loading ? progressText : null;
-                LoadUrlButton.IsEnabled  = !loading;
-                LoadFileButton.IsEnabled = !loading;
+                UpdatePlaylistLoadButtons();
                 LoadUrlButton.Content    = loading ? T("⏳ Loading...", "⏳ Cargando...") : T("🌐 Load URL (U)", "🌐 URL (U)");
                 LoadFileButton.Content   = loading ? T("⏳ Loading...", "⏳ Cargando...") : T("📁 Load File (L)", "📁 Archivo (L)");
                 SidePanel.SetLoadingState(loading, BuildLoadingChannelsMessage(_loadingPlaylistTitle, _loadingProgressText));
@@ -734,12 +737,42 @@ public partial class MainWindow : Window
         SetLoadingState(true, listTitle, progressText);
     }
 
-    private int BeginPlaylistLoad(string? listTitle)
+    private int BeginPlaylistLoad(string? listTitle, bool preservePlayback = false)
     {
         var loadId = ++_nextPlaylistLoadId;
         _activePlaylistLoadId = loadId;
+        if (!preservePlayback)
+            UnloadCurrentPlayback();
+        SidePanel.ClearChannels();
+        ChannelVm.ClearLogoCache();
+        _playCounts = new Dictionary<string, int>();
+        _currentPlaylistId = string.Empty;
+        _pendingFavouriteChannel = null;
+        _startupAutoOpenedSidePanel = false;
         SetLoadingState(true, listTitle);
         return loadId;
+    }
+
+    private void UpdatePlaylistLoadButtons()
+    {
+        var enabled = _activePlaylistLoadId == 0 && !_isRecording;
+        LoadUrlButton.IsEnabled = enabled;
+        LoadFileButton.IsEnabled = enabled;
+    }
+
+    private bool CannotStartPlaylistLoad()
+    {
+        if (_isRecording)
+        {
+            AppLogger.Log(T("Stop recording before loading a playlist.", "Detén la grabación antes de cargar una lista."));
+            return true;
+        }
+        if (_activePlaylistLoadId != 0)
+        {
+            AppLogger.Log(T("A playlist is already loading.", "Ya se está cargando una lista."));
+            return true;
+        }
+        return false;
     }
 
     private void EndPlaylistLoad()
@@ -749,6 +782,35 @@ public partial class MainWindow : Window
     }
 
     // ── Playback ──────────────────────────────────────────────────────────────
+
+    private void UnloadCurrentPlayback()
+    {
+        ++_playAttemptId;
+        ++_nowPlayingRequestId;
+        _currentUrl = string.Empty;
+        _currentChannel = null;
+        _currentChannelName = string.Empty;
+        _currentListTitle = Program.AppDisplayName;
+        ClearCurrentXtreamState();
+        _mediaPlayer?.Stop();
+        if (_mediaPlayer is not null)
+            _mediaPlayer.Media = null;
+        _media?.Dispose();
+        _media = null;
+        HideVodBar();
+        ResetPlaybackKindState();
+        _nowPlayingTimer?.Stop();
+        _nowPlayingTimer = null;
+        NowPlayingPopup.Close();
+        NowPlayingText.Text = string.Empty;
+        NowPlayingLogo.Source = null;
+        NowPlayingLogo.IsVisible = false;
+        NowPlayingLogoFallback.IsVisible = true;
+        StopStreamInfo();
+        StreamInfoText.Text = string.Empty;
+        PlayButton.Content = T("\u25B6  Play (P)", "\u25B6  Play (P)");
+        UpdateTitle();
+    }
 
     private static string UrlForDisplay(string url)
     {
@@ -842,10 +904,12 @@ public partial class MainWindow : Window
     private void OnEndReached(object? sender, EventArgs e)
     {
         // VLC fires this on its own thread — never access UI controls here directly.
+        var playAttemptId = Volatile.Read(ref _playAttemptId);
         Dispatcher.UIThread.Post(() =>
         {
             try
             {
+                if (playAttemptId != _playAttemptId || string.IsNullOrEmpty(_currentUrl)) return;
                 {
                     var label = string.IsNullOrEmpty(_currentChannelName) ? UrlForDisplay(_currentUrl) : _currentChannelName;
                     AppLogger.Log(T($"Loop: restarting {label}", $"Bucle: reiniciando {label}"));
@@ -859,10 +923,12 @@ public partial class MainWindow : Window
     private void OnPlaybackError(object? sender, EventArgs e)
     {
         // Fired on a VLC thread — marshal to UI thread.
+        var playAttemptId = Volatile.Read(ref _playAttemptId);
         Dispatcher.UIThread.Post(() =>
         {
             try
             {
+                if (playAttemptId != _playAttemptId || string.IsNullOrEmpty(_currentUrl)) return;
                 var label = string.IsNullOrEmpty(_currentChannelName) ? UrlForDisplay(_currentUrl) : _currentChannelName;
 
                 // Update sliding failure window.
@@ -902,7 +968,10 @@ public partial class MainWindow : Window
                     retryTimer.Tick += (_, _) =>
                     {
                         retryTimer.Stop();
-                        try { PlayStream(); }
+                        try
+                        {
+                            if (playAttemptId == _playAttemptId) PlayStream();
+                        }
                         catch (Exception ex) { AppLogger.LogException("RetryPlayStream", ex); }
                     };
                     retryTimer.Start();
@@ -917,10 +986,12 @@ public partial class MainWindow : Window
         // Only log notable buffering events (start=0% and end=100%) to avoid spam.
         if (e.Cache == 0f || e.Cache == 100f)
         {
+            var playAttemptId = Volatile.Read(ref _playAttemptId);
             Dispatcher.UIThread.Post(() =>
             {
                 try
                 {
+                    if (playAttemptId != _playAttemptId || string.IsNullOrEmpty(_currentUrl)) return;
                     var label = string.IsNullOrEmpty(_currentChannelName) ? UrlForDisplay(_currentUrl) : _currentChannelName;
                     var state = e.Cache == 0f
                         ? T("Buffering...", "Buffering...")
@@ -996,10 +1067,15 @@ public partial class MainWindow : Window
     }
 
     private void OnVlcPlaying(object? sender, EventArgs e)
-        => Dispatcher.UIThread.Post(() =>
+    {
+        var playAttemptId = Volatile.Read(ref _playAttemptId);
+        Dispatcher.UIThread.Post(() =>
         {
             try
             {
+                if (playAttemptId != _playAttemptId || string.IsNullOrEmpty(_currentUrl)) return;
+                if (_mediaPlayer is not null)
+                    _mediaPlayer.Mute = _isMuted;
                 PlayButton.Content = T("\u23F8  Pause (P)", "\u23F8  Pausa (P)");
                 // Debounce: cancel any pending update before scheduling a new one.
                 _titleUpdateTimer?.Stop();
@@ -1032,6 +1108,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex) { AppLogger.LogException("OnVlcPlaying", ex); }
         });
+    }
 
     private void OnVlcStopped(object? sender, EventArgs e)
         => Dispatcher.UIThread.Post(() =>
@@ -1372,6 +1449,7 @@ public partial class MainWindow : Window
                             "No hay ningun stream reproduciendose - nada para grabar."));
             return;
         }
+        var recordingUrl = _currentUrl;
 
         // Use saved folder silently; prompt only when missing/gone.
         if (string.IsNullOrEmpty(_recordingFolder) || !Directory.Exists(_recordingFolder))
@@ -1386,9 +1464,17 @@ public partial class MainWindow : Window
             PlaylistService.SaveRecordingFolder(picked);
         }
 
+        if (!string.Equals(recordingUrl, _currentUrl, StringComparison.Ordinal))
+        {
+            AppLogger.Log(T("The channel changed before recording started.",
+                            "El canal cambió antes de iniciar la grabación."));
+            return;
+        }
+
         var filename   = $"rec_{DateTime.Now:yyyyMMdd_HHmmss}.ts";
         _recordingPath = Path.Combine(_recordingFolder, filename);
         _isRecording   = true;
+        UpdatePlaylistLoadButtons();
         RecButton.Content = T("⏹ STOP REC (R)", "⏹ STOP REC (R)");
         AppLogger.Log(T($"Recording started: {filename}", $"Grabación iniciada: {filename}"));
         StartRecIndicator();
@@ -1478,6 +1564,7 @@ public partial class MainWindow : Window
         StopRecIndicator();
         var folder     = Path.GetDirectoryName(_recordingPath);
         _isRecording   = false;
+        UpdatePlaylistLoadButtons();
         _recordingPath = null;
         RecButton.Content = T("⏺ REC (R)", "⏺ REC (R)");
         AppLogger.Log(T("Recording stopped.", "Grabación detenida."));
@@ -1537,9 +1624,11 @@ public partial class MainWindow : Window
 
     private async void OnLoadFromUrlClicked(object? sender, RoutedEventArgs e)
     {
+        if (CannotStartPlaylistLoad()) return;
         var dialog = new UrlInputDialog();
         var selection = await dialog.ShowDialog<PlaylistDialogSelection?>(this);
         if (selection is null) return;
+        if (CannotStartPlaylistLoad()) return;
 
         if (selection.IsXtream)
         {
@@ -1563,6 +1652,7 @@ public partial class MainWindow : Window
         var loadId = BeginPlaylistLoad(listTitle);
         try
         {
+            PlaylistService.ClearLastStream();
             var totalSw = Stopwatch.StartNew();
             var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
             var result = await PlaylistService.LoadFromUrlAsync(url, progress);
@@ -1583,6 +1673,7 @@ public partial class MainWindow : Window
 
     private async void OnLoadFromFileClicked(object? sender, RoutedEventArgs e)
     {
+        if (CannotStartPlaylistLoad()) return;
         var top = TopLevel.GetTopLevel(this)!;
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
@@ -1596,6 +1687,7 @@ public partial class MainWindow : Window
         });
 
         if (files.Count == 0) return;
+        if (CannotStartPlaylistLoad()) return;
         var path = files[0].TryGetLocalPath();
         if (string.IsNullOrEmpty(path)) return;
 
@@ -1605,6 +1697,7 @@ public partial class MainWindow : Window
         var loadId = BeginPlaylistLoad(listTitle);
         try
         {
+            PlaylistService.ClearLastStream();
             var totalSw = Stopwatch.StartNew();
             var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
             var result = await PlaylistService.LoadFromFileAsync(path, progress);
@@ -1668,13 +1761,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> LoadXtreamPlaylistAsync(XtreamPlaylistEntry entry, bool playFirst, bool showSidePanel)
+    private async Task<bool> LoadXtreamPlaylistAsync(XtreamPlaylistEntry entry, bool playFirst, bool showSidePanel, bool preservePlayback = false)
     {
         var listTitle = entry.Name;
         AppLogger.Log(BuildXtreamAuthenticatingMessage(listTitle));
-        var loadId = BeginPlaylistLoad(listTitle);
+        var loadId = BeginPlaylistLoad(listTitle, preservePlayback);
         try
         {
+            if (!preservePlayback)
+                PlaylistService.ClearLastStream();
             var totalSw = Stopwatch.StartNew();
             var progress = new Progress<ParseProgressUpdate>(u => OnPlaylistLoadProgress(loadId, listTitle, u));
             var loadResult = await XtreamClient.LoadAsync(entry, progress);
@@ -1794,6 +1889,19 @@ public partial class MainWindow : Window
         catch (Exception ex) { AppLogger.LogException("NowPlayingPopup.Opened", ex); }
     }
 
+    private void OnMuteIndicatorPopupOpened(object? sender, EventArgs e)
+    {
+        try
+        {
+            var hwnd = TopLevel.GetTopLevel(MuteIndicatorText)?.TryGetPlatformHandle()?.Handle;
+            if (hwnd.HasValue && hwnd.Value != IntPtr.Zero)
+                NativeMethods.SetWindowPos(hwnd.Value, NativeMethods.HWND_NOTOPMOST,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+        catch (Exception ex) { AppLogger.LogException("MuteIndicatorPopup.Opened", ex); }
+    }
+
     private void OnStreamInfoPopupOpened(object? sender, EventArgs e)
     {
         // Same fix for stream-info overlay so it does not float above other apps.
@@ -1863,7 +1971,29 @@ public partial class MainWindow : Window
     // ── Keyboard ──────────────────────────────────────────────────────────────
 
     // Called by the WH_KEYBOARD_LL hook in VideoView when VLC HWNDs have focus.
-    private void OnVideoKeyPressed(uint vkCode)
+    private bool OnVideoKeyPressed(uint vkCode)
+    {
+        if (IsSidebarKeyboardContext())
+        {
+            if (vkCode != 0x1B) return false;
+        }
+        else if (!CanHandlePlayerShortcuts() || vkCode is not
+            (0x09 or 0x1B or 0x46 or 0x50 or 0x55 or 0x4C or 0x52 or 0x6B or 0x6D
+             or 0x26 or 0x28 or 0x4D or 0x48 or 0x51 or 0x41 or 0x53 or 0x54
+             or 0x49 or 0x25 or 0x27))
+        {
+            return false;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            try { HandleVideoKeyPressed(vkCode); }
+            catch (Exception ex) { AppLogger.LogException("VideoKeyPressed", ex); }
+        });
+        return true;
+    }
+
+    private void HandleVideoKeyPressed(uint vkCode)
     {
         if (IsSidebarKeyboardContext())
         {
@@ -2087,7 +2217,17 @@ public partial class MainWindow : Window
         _isMuted = !_isMuted;
         _mediaPlayer.Mute = _isMuted;
         AppLogger.Log(_isMuted ? T("Muted", "Silenciado") : T("Unmuted", "Con sonido"));
-        ShowVolumeOverlay(_isMuted ? "🔇 Muted" : $"🔊 {_volume}%");
+        if (_isMuted)
+        {
+            CancelQuitConfirmation();
+            MuteIndicatorText.Text = T("🔇 Muted", "🔇 Silenciado");
+            MuteIndicatorPopup.Open();
+        }
+        else
+        {
+            MuteIndicatorPopup.Close();
+            ShowVolumeOverlay($"🔊 {_volume}%");
+        }
     }
 
     private void ShowVolumeOverlay(string text, double durationSeconds = 2)

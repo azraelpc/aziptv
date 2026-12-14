@@ -54,9 +54,9 @@ public class VideoView : NativeControlHost
     /// <summary>Fired on the UI thread on right mouse button release; args are screen X/Y.</summary>
     public event Action<int, int>? VideoContextMenu;
 
-    /// <summary>Fired on the UI thread when a key is pressed while our app is the foreground window.
+    /// <summary>Handles a key pressed on the native video surface, returning whether it was consumed.
     /// The argument is the Win32 virtual-key code.</summary>
-    public event Action<uint>? VideoKeyPressed;
+    public event Func<uint, bool>? VideoKeyPressed;
 
     /// <summary>Fired on the UI thread when the mouse wheel is scrolled over the video.
     /// Positive delta = scroll up; negative = scroll down.</summary>
@@ -288,9 +288,6 @@ public class VideoView : NativeControlHost
             // Only WM_KEYDOWN / WM_SYSKEYDOWN; ignore key-up events.
             if (msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN)
             {
-                // GetFocus() is thread-affine and may return stale/zero state for VLC's
-                // native child HWNDs. Instead, verify the foreground window belongs to
-                // our application by walking it to its root window.
                 IntPtr foreground = NativeMethods.GetForegroundWindow();
                 bool appIsForeground = _rootHwnd != IntPtr.Zero &&
                     (foreground == _rootHwnd
@@ -299,14 +296,25 @@ public class VideoView : NativeControlHost
 
                 if (appIsForeground)
                 {
-                    MarkVideoInteraction();
-                    var data = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
-                    uint vk = data.vkCode;
-                    Dispatcher.UIThread.Post(() =>
+                    var guiInfo = new NativeMethods.GUITHREADINFO
                     {
-                        try { VideoKeyPressed?.Invoke(vk); }
+                        cbSize = (uint)Marshal.SizeOf<NativeMethods.GUITHREADINFO>()
+                    };
+                    if (!NativeMethods.GetGUIThreadInfo(0, ref guiInfo))
+                    {
+                        AppLogger.Log($"ERROR [GetGUIThreadInfo]: {Marshal.GetLastWin32Error()}");
+                    }
+                    else if (IsDescendantOfVideoHwnd(guiInfo.hwndFocus))
+                    {
+                        MarkVideoInteraction();
+                        var data = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
+                        try
+                        {
+                            if (VideoKeyPressed?.Invoke(data.vkCode) == true)
+                                return new IntPtr(1);
+                        }
                         catch (Exception ex) { AppLogger.LogException("VideoKeyPressed", ex); }
-                    });
+                    }
                 }
             }
         }
@@ -339,6 +347,20 @@ internal static class NativeMethods
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int left, top, right, bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct MSLLHOOKSTRUCT
@@ -420,6 +442,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetFocus();

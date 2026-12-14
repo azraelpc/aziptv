@@ -68,6 +68,8 @@ public sealed class ChannelVm : INotifyPropertyChanged
         return LogoTasks.GetOrAdd(url, DownloadLogoAsync);
     }
 
+    public static void ClearLogoCache() => LogoTasks.Clear();
+
     private async Task LoadLogoAsync(string url)
     {
         var logo = await LoadLogoImageAsync(url).ConfigureAwait(false);

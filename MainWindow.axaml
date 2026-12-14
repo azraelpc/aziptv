@@ -156,7 +156,7 @@
             <local:SidePanel x:Name="SidePanel" />
         </Popup>
 
-        <!-- Volume/mute overlay: briefly appears in the top-right corner during fullscreen. -->
+        <!-- Temporary volume and action feedback. -->
         <Popup x:Name="VolumeOverlayPopup"
                Grid.Row="0"
                Placement="AnchorAndGravity"
@@ -170,6 +170,26 @@
                     CornerRadius="6"
                     Padding="14,8">
                 <TextBlock x:Name="VolumeOverlayText"
+                           Foreground="White"
+                           FontSize="15"
+                           FontWeight="SemiBold" />
+            </Border>
+        </Popup>
+
+        <Popup x:Name="MuteIndicatorPopup"
+               Grid.Row="0"
+               Placement="AnchorAndGravity"
+               PlacementAnchor="BottomRight"
+               PlacementGravity="TopLeft"
+               PlacementTarget="{Binding ElementName=VideoGrid}"
+               HorizontalOffset="-12"
+               VerticalOffset="-12"
+               Topmost="False"
+               IsLightDismissEnabled="False">
+            <Border Background="#CC101010"
+                    CornerRadius="6"
+                    Padding="14,8">
+                <TextBlock x:Name="MuteIndicatorText"
                            Foreground="White"
                            FontSize="15"
                            FontWeight="SemiBold" />

@@ -190,6 +190,13 @@ public static class PlaylistService
         WriteIni(pu ?? string.Empty, pf ?? string.Empty, url, LoadUrlHistory(), LoadTheme(), activeXtreamPlaylistId: xt);
     }
 
+    public static void ClearLastStream()
+    {
+        var (pu, pf, _, xt) = LoadSettings();
+        WriteIni(pu ?? string.Empty, pf ?? string.Empty, string.Empty, LoadUrlHistory(), LoadTheme(),
+                 lastChannelName: string.Empty, lastChannelLogoUrl: string.Empty, activeXtreamPlaylistId: xt);
+    }
+
     public static void SaveLastChannelName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;

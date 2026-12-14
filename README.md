@@ -9,6 +9,7 @@ Download: <a href="https://github.com/azraelpc/aziptv/releases">https://github.c
 ## Features
 
 - **M3U / M3U8 playlist support** - load from a URL or a local file
+- **Playlist replacement** - the previous list, cached logos, and current stream are unloaded before a new load starts, even if the new load fails; playlist loading is disabled while recording
 - **Channel browser** - side panel with full-text search and group (TV category) filter
 - **Search sorting behavior** - when the Search box contains text, matching channels are shown in alphabetical order; with an empty Search box, channels keep the playlist's original/default order
 - **FAVOURITES (MOST VIEWED) group** - channels you have played at least once are automatically ranked by play count at the top of the group list; counts are stored per-playlist in `user.ini`; a **Clear Favourites** entry at the bottom of the list resets all counters (with confirmation)
@@ -18,7 +19,7 @@ Download: <a href="https://github.com/azraelpc/aziptv/releases">https://github.c
 - **Playlist manager dialog** - *Load URL* now opens a saved-playlists manager for both M3U and Xtream Codes entries (double-click or **Load** to open, **Copy** to copy the source, **Edit** for saved entries, **Add IPTV M3U playlist**, and **Add Xtream Codes playlist** with up to 16 hosts, username, password, and live/live+VOD selection). Pasted Xtream host text is normalized automatically.
 - **Xtream Codes playlists** - authenticate against one or more Xtream hosts with failover, remember the last working host, save the playlist by name, and show connection details such as active host, account creation date, expiry, connections, and formats in the `I` info overlay after a successful login
 - **Xtream fallback cache** - successful Xtream loads are cached locally so the app can reopen the generated channel list later if the Xtream API or host is temporarily unavailable
-- **Volume control** - mouse wheel, numpad `+`/`-`, or `M` to mute; overlay shows the current level in both windowed and fullscreen modes
+- **Volume control** - mouse wheel, numpad `+`/`-`, or `M` to mute; volume is shown in windowed and fullscreen modes, the mute indicator stays visible until unmuted, and mute resets on restart
 - **Arrow-key volume** - when no interactive panel/control is active, `↑` / `↓` act as volume `+5%` / `−5%`
 - **Always-on-top** - pin the window above other apps
 - **Recording (REC)** - press `R` to open the recording scheduler: start immediately or at a scheduled date/time; optional fixed duration (stops automatically); option to close the app when recording ends; pending schedule shown in the button label; a blinking **⬤ REC** overlay shows remaining free disk space on the recording drive
